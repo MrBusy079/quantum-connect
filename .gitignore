@@ -1,0 +1,17 @@
+node_modules/
+dist/
+.env
+.env.*
+*.log
+.DS_Store
+coverage/
+*.tsbuildinfo
+android-app/.gradle/
+android-app/build/
+android-app/app/build/
+android-app/local.properties
+android-app/*.apk
+pc-bridge/node_modules/
+desktop-app/node_modules/
+desktop-app/release/
+release-builds/

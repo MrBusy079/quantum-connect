@@ -1,0 +1,13 @@
+{
+  "name": "quantum-connect-pc-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Local Windows/macOS/Linux companion bridge for Quantum Connect (OS clipboard, local files, ADB/scrcpy mirroring & app streaming, Cross Control, and Lock PC).",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.2"
+  }
+}

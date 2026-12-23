@@ -1,0 +1,477 @@
+{
+  "entities": {
+    "Device": {
+      "title": "Paired Device",
+      "description": "A phone, PC, tablet, or TV paired with Quantum Connect.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Authenticated user UID who owns the device",
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the device",
+          "maxLength": 80
+        },
+        "type": {
+          "type": "string",
+          "description": "Device category: phone, pc, tablet, or tv",
+          "pattern": "^(phone|pc|tablet|tv)$"
+        },
+        "os": {
+          "type": "string",
+          "description": "Operating system label",
+          "maxLength": 60
+        },
+        "model": {
+          "type": "string",
+          "description": "Hardware or browser model",
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "description": "Current connection state",
+          "pattern": "^(online|idle|offline)$"
+        },
+        "battery": {
+          "type": "number",
+          "description": "Battery percentage from 0 to 100"
+        },
+        "charging": {
+          "type": "boolean",
+          "description": "Whether the device is currently charging"
+        },
+        "connectionType": {
+          "type": "string",
+          "description": "Transport mode: wifi, usb, or cloud",
+          "pattern": "^(wifi|usb|cloud)$"
+        },
+        "hotspotEnabled": {
+          "type": "boolean",
+          "description": "Instant hotspot sharing toggle state"
+        },
+        "locked": {
+          "type": "boolean",
+          "description": "Remote lock state"
+        },
+        "crossControlEdge": {
+          "type": "string",
+          "description": "Position relative to primary display",
+          "pattern": "^(left|right|top|bottom)$"
+        },
+        "crossControlMode": {
+          "type": "string",
+          "description": "Cross Control mode",
+          "pattern": "^(shared|extend|duplicate)$"
+        },
+        "lastSeen": {
+          "type": "string",
+          "description": "ISO timestamp of last heartbeat",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO timestamp when paired",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "type",
+        "os",
+        "model",
+        "status",
+        "battery",
+        "charging",
+        "connectionType",
+        "hotspotEnabled",
+        "locked",
+        "crossControlEdge",
+        "crossControlMode",
+        "lastSeen",
+        "createdAt"
+      ]
+    },
+    "ShareItem": {
+      "title": "Share Hub Item",
+      "description": "File, image, link, or text dropped into Share Hub for cross-device transfer.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "kind": {
+          "type": "string",
+          "pattern": "^(text|link|image|file)$"
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 200000
+        },
+        "mimeType": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "sizeBytes": {
+          "type": "number"
+        },
+        "sourceDeviceId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "sourceDeviceName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "kind",
+        "content",
+        "mimeType",
+        "sizeBytes",
+        "sourceDeviceId",
+        "sourceDeviceName",
+        "pinned",
+        "createdAt"
+      ]
+    },
+    "ClipboardItem": {
+      "title": "Smart Clipboard Entry",
+      "description": "Synced clipboard entry shared across paired devices.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 100000
+        },
+        "kind": {
+          "type": "string",
+          "pattern": "^(text|link|code|image)$"
+        },
+        "sourceDeviceId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "sourceDeviceName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "ownerId",
+        "content",
+        "kind",
+        "sourceDeviceId",
+        "sourceDeviceName",
+        "pinned",
+        "createdAt"
+      ]
+    },
+    "SyncedFile": {
+      "title": "File Station Record",
+      "description": "Synced file record accessible across devices in File Station.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "folder": {
+          "type": "string",
+          "pattern": "^(Recents|Images|Videos|Documents|Downloads)$"
+        },
+        "mimeType": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "sizeBytes": {
+          "type": "number"
+        },
+        "deviceId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "deviceName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "dataUrl": {
+          "type": "string",
+          "maxLength": 250000
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "folder",
+        "mimeType",
+        "sizeBytes",
+        "deviceId",
+        "deviceName",
+        "dataUrl",
+        "notes",
+        "createdAt"
+      ]
+    },
+    "DeviceNotification": {
+      "title": "Synced Notification",
+      "description": "Notification mirrored from a paired device with inline reply support.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "appName": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "appIcon": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "body": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "deviceId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "deviceName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "muted": {
+          "type": "boolean"
+        },
+        "read": {
+          "type": "boolean"
+        },
+        "replyText": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "repliedAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "ownerId",
+        "appName",
+        "appIcon",
+        "title",
+        "body",
+        "deviceId",
+        "deviceName",
+        "muted",
+        "read",
+        "replyText",
+        "repliedAt",
+        "createdAt"
+      ]
+    },
+    "RtcSession": {
+      "title": "WebRTC Signaling Session",
+      "description": "Peer-to-peer signaling document for live Webcam, Phone Mirror, and App Streaming between the user's devices.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "kind": {
+          "type": "string",
+          "pattern": "^(webcam|mirror|app_stream|cast)$"
+        },
+        "hostDeviceId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "hostDeviceName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "viewerDeviceId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "status": {
+          "type": "string",
+          "pattern": "^(waiting|offered|answered|ended)$"
+        },
+        "offerSdp": {
+          "type": "string",
+          "maxLength": 40000
+        },
+        "answerSdp": {
+          "type": "string",
+          "maxLength": 40000
+        },
+        "hostCandidates": {
+          "type": "string",
+          "maxLength": 40000
+        },
+        "viewerCandidates": {
+          "type": "string",
+          "maxLength": 40000
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "ownerId",
+        "kind",
+        "hostDeviceId",
+        "hostDeviceName",
+        "viewerDeviceId",
+        "status",
+        "offerSdp",
+        "answerSdp",
+        "hostCandidates",
+        "viewerCandidates",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPreference": {
+      "title": "User Preferences",
+      "description": "Quantum Connect theme, Hello UI accent, customizable dashboard tiles, and pairing PIN.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "themeMode": {
+          "type": "string",
+          "pattern": "^(dark|light)$"
+        },
+        "accentTheme": {
+          "type": "string",
+          "pattern": "^(indigo|cobalt|magenta|emerald|amber|slate)$"
+        },
+        "dashboardTiles": {
+          "type": "string",
+          "description": "JSON-encoded ordered list of enabled dashboard tile IDs",
+          "maxLength": 2000
+        },
+        "autoClipboardSync": {
+          "type": "boolean"
+        },
+        "allowNotifications": {
+          "type": "boolean"
+        },
+        "mutedApps": {
+          "type": "string",
+          "description": "JSON-encoded list of muted app names",
+          "maxLength": 2000
+        },
+        "pairingPin": {
+          "type": "string",
+          "pattern": "^[0-9]{6}$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "ownerId",
+        "themeMode",
+        "accentTheme",
+        "dashboardTiles",
+        "autoClipboardSync",
+        "allowNotifications",
+        "mutedApps",
+        "pairingPin",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/devices/{deviceId}": {
+      "schema": "Device",
+      "description": "User-owned paired devices"
+    },
+    "/shareItems/{itemId}": {
+      "schema": "ShareItem",
+      "description": "Cross-device Share Hub tray items"
+    },
+    "/clipboardItems/{itemId}": {
+      "schema": "ClipboardItem",
+      "description": "Smart Clipboard synced entries"
+    },
+    "/files/{fileId}": {
+      "schema": "SyncedFile",
+      "description": "File Station synced file entries"
+    },
+    "/notifications/{notificationId}": {
+      "schema": "DeviceNotification",
+      "description": "Mirrored device notifications and quick replies"
+    },
+    "/rtcSessions/{sessionId}": {
+      "schema": "RtcSession",
+      "description": "WebRTC peer-to-peer stream signaling sessions"
+    },
+    "/userPreferences/{uid}": {
+      "schema": "UserPreference",
+      "description": "Per-user Quantum Connect theme, dashboard layout, and pairing settings"
+    }
+  }
+}

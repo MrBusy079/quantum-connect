@@ -1,0 +1,69 @@
+{
+  "name": "quantum-connect-desktop",
+  "productName": "Quantum Connect",
+  "version": "1.0.0",
+  "description": "Quantum Connect — Personal multi-device desktop app with embedded OS clipboard sync, ADB/scrcpy phone mirroring & app streaming, Cross Control, and Share Hub.",
+  "author": "MrBusy079",
+  "license": "MIT",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "pack": "electron-builder --dir",
+    "dist:win": "electron-builder --win",
+    "dist:mac": "electron-builder --mac",
+    "dist:linux": "electron-builder --linux"
+  },
+  "dependencies": {
+    "ws": "^8.18.2"
+  },
+  "devDependencies": {
+    "electron": "^35.2.0",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.quantumconnect.desktop",
+    "productName": "Quantum Connect",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "bridge.js",
+      "assets/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ],
+      "icon": "assets/icon.png",
+      "artifactName": "Quantum-Connect-${version}-Windows-${target}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    },
+    "mac": {
+      "category": "public.app-category.productivity",
+      "target": ["dmg", "zip"],
+      "icon": "assets/icon.png",
+      "artifactName": "Quantum-Connect-${version}-macOS-${arch}.${ext}"
+    },
+    "linux": {
+      "category": "Utility",
+      "target": ["AppImage", "deb"],
+      "icon": "assets/icon.png",
+      "artifactName": "Quantum-Connect-${version}-Linux-${arch}.${ext}"
+    }
+  }
+}

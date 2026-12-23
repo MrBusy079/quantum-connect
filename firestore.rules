@@ -1,0 +1,499 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model (Quantum Connect)
+// ===============================================================
+//
+// Collection: devices
+// Document ID: auto-generated deviceId
+// Fields (all required):
+//   - ownerId: string (1..128, immutable, == request.auth.uid on create)
+//   - name: string (1..80)
+//   - type: string ('phone' | 'pc' | 'tablet' | 'tv')
+//   - os: string (1..60)
+//   - model: string (1..80)
+//   - status: string ('online' | 'idle' | 'offline')
+//   - battery: number (0..100)
+//   - charging: bool
+//   - connectionType: string ('wifi' | 'usb' | 'cloud')
+//   - hotspotEnabled: bool
+//   - locked: bool
+//   - crossControlEdge: string ('left' | 'right' | 'top' | 'bottom')
+//   - crossControlMode: string ('shared' | 'extend' | 'duplicate')
+//   - lastSeen: string (1..40, ISO timestamp)
+//   - createdAt: string (1..40, ISO timestamp, immutable)
+//
+// Collection: shareItems
+// Document ID: auto-generated itemId
+// Fields (all required):
+//   - ownerId: string (1..128, immutable, == request.auth.uid on create)
+//   - title: string (1..160)
+//   - kind: string ('text' | 'link' | 'image' | 'file')
+//   - content: string (0..200000)
+//   - mimeType: string (1..100)
+//   - sizeBytes: number (0..1000000)
+//   - sourceDeviceId: string (1..128)
+//   - sourceDeviceName: string (1..80)
+//   - pinned: bool
+//   - createdAt: string (1..40, ISO timestamp, immutable)
+//
+// Collection: clipboardItems
+// Document ID: auto-generated itemId
+// Fields (all required):
+//   - ownerId: string (1..128, immutable, == request.auth.uid on create)
+//   - content: string (1..100000)
+//   - kind: string ('text' | 'link' | 'code' | 'image')
+//   - sourceDeviceId: string (1..128)
+//   - sourceDeviceName: string (1..80)
+//   - pinned: bool
+//   - createdAt: string (1..40, ISO timestamp, immutable)
+//
+// Collection: files
+// Document ID: auto-generated fileId
+// Fields (all required):
+//   - ownerId: string (1..128, immutable, == request.auth.uid on create)
+//   - name: string (1..180)
+//   - folder: string ('Recents' | 'Images' | 'Videos' | 'Documents' | 'Downloads')
+//   - mimeType: string (1..100)
+//   - sizeBytes: number (0..1000000)
+//   - deviceId: string (1..128)
+//   - deviceName: string (1..80)
+//   - dataUrl: string (0..250000)
+//   - notes: string (0..500)
+//   - createdAt: string (1..40, ISO timestamp, immutable)
+//
+// Collection: notifications
+// Document ID: auto-generated notificationId
+// Fields (all required):
+//   - ownerId: string (1..128, immutable, == request.auth.uid on create)
+//   - appName: string (1..60)
+//   - appIcon: string (0..40)
+//   - title: string (1..160)
+//   - body: string (0..1000)
+//   - deviceId: string (1..128)
+//   - deviceName: string (1..80)
+//   - muted: bool
+//   - read: bool
+//   - replyText: string (0..1000)
+//   - repliedAt: string (0..40)
+//   - createdAt: string (1..40, ISO timestamp, immutable)
+//
+// Collection: rtcSessions
+// Document ID: auto-generated sessionId
+// Fields (all required):
+//   - ownerId: string (1..128, immutable, == request.auth.uid on create)
+//   - kind: string ('webcam' | 'mirror' | 'app_stream' | 'cast', immutable)
+//   - hostDeviceId: string (1..128, immutable)
+//   - hostDeviceName: string (1..80)
+//   - viewerDeviceId: string (0..128)
+//   - status: string ('waiting' on create; 'waiting' | 'offered' | 'answered' | 'ended')
+//   - offerSdp: string (0..40000)
+//   - answerSdp: string (0..40000)
+//   - hostCandidates: string (0..40000)
+//   - viewerCandidates: string (0..40000)
+//   - createdAt: string (1..40, ISO timestamp, immutable)
+//   - updatedAt: string (1..40, ISO timestamp)
+//
+// Collection: userPreferences
+// Document ID: {uid} (must equal request.auth.uid)
+// Fields (all required):
+//   - ownerId: string (1..128, immutable, == uid == request.auth.uid)
+//   - themeMode: string ('dark' | 'light')
+//   - accentTheme: string ('indigo' | 'cobalt' | 'magenta' | 'emerald' | 'amber' | 'slate')
+//   - dashboardTiles: string (0..2000, JSON-encoded tile ID list)
+//   - autoClipboardSync: bool
+//   - allowNotifications: bool
+//   - mutedApps: string (0..2000, JSON-encoded muted app list)
+//   - pairingPin: string (6 digits, regex ^[0-9]{6}$)
+//   - updatedAt: string (1..40, ISO timestamp)
+//
+// ===============================================================
+// Access Matrix (Strictly Single-Owner Personal App)
+// ===============================================================
+//
+// All collections deny unauthenticated access.
+// - devices/{deviceId}:
+//     get/list/delete: owner (resource.data.ownerId == request.auth.uid)
+//     create: signed-in user (request.resource.data.ownerId == request.auth.uid && isValidDevice)
+//     update: owner (isValidDevice && ownerId, createdAt immutable)
+// - shareItems/{itemId}:
+//     get/list/delete: owner (resource.data.ownerId == request.auth.uid)
+//     create: signed-in user (request.resource.data.ownerId == request.auth.uid && isValidShareItem)
+//     update: owner (isValidShareItem && ownerId, createdAt immutable)
+// - clipboardItems/{itemId}:
+//     get/list/delete: owner (resource.data.ownerId == request.auth.uid)
+//     create: signed-in user (request.resource.data.ownerId == request.auth.uid && isValidClipboardItem)
+//     update: owner (isValidClipboardItem && ownerId, createdAt immutable)
+// - files/{fileId}:
+//     get/list/delete: owner (resource.data.ownerId == request.auth.uid)
+//     create: signed-in user (request.resource.data.ownerId == request.auth.uid && isValidSyncedFile)
+//     update: owner (isValidSyncedFile && ownerId, createdAt immutable)
+// - notifications/{notificationId}:
+//     get/list/delete: owner (resource.data.ownerId == request.auth.uid)
+//     create: signed-in user (request.resource.data.ownerId == request.auth.uid && isValidDeviceNotification)
+//     update: owner (isValidDeviceNotification && ownerId, createdAt immutable)
+// - rtcSessions/{sessionId}:
+//     get/list/delete: owner (resource.data.ownerId == request.auth.uid)
+//     create: signed-in user (request.resource.data.ownerId == request.auth.uid && status == 'waiting' && isValidRtcSession)
+//     update: owner (isValidRtcSession && ownerId, createdAt, kind, hostDeviceId immutable && valid status transition)
+// - userPreferences/{uid}:
+//     get: owner (uid == request.auth.uid && (resource == null || resource.data.ownerId == request.auth.uid))
+//     list/delete: owner (uid == request.auth.uid && resource.data.ownerId == request.auth.uid)
+//     create: owner (uid == request.auth.uid && request.resource.data.ownerId == uid && isValidUserPreference)
+//     update: owner (uid == request.auth.uid && resource.data.ownerId == request.auth.uid && request.resource.data.ownerId == uid && ownerId immutable && isValidUserPreference)
+// - /{document=**}:
+//     read/write: denied by default
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isDocOwner() {
+      return isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidRtcStatusTransition(prevStatus, nextStatus) {
+      return prevStatus == nextStatus
+        || (prevStatus == 'waiting' && (nextStatus == 'offered' || nextStatus == 'ended'))
+        || (prevStatus == 'offered' && (nextStatus == 'answered' || nextStatus == 'ended'))
+        || (prevStatus == 'answered' && nextStatus == 'ended');
+    }
+
+    // ===============================================================
+    // Domain Validators (Called on BOTH create and update)
+    // ===============================================================
+
+    function isValidDevice(data) {
+      let fields = [
+        'ownerId',
+        'name',
+        'type',
+        'os',
+        'model',
+        'status',
+        'battery',
+        'charging',
+        'connectionType',
+        'hotspotEnabled',
+        'locked',
+        'crossControlEdge',
+        'crossControlMode',
+        'lastSeen',
+        'createdAt'
+      ];
+      return data.keys().hasAll(fields)
+        && data.keys().hasOnly(fields)
+        && isValidString(data.ownerId, 1, 128)
+        && isValidString(data.name, 1, 80)
+        && data.type is string
+        && data.type in ['phone', 'pc', 'tablet', 'tv']
+        && isValidString(data.os, 1, 60)
+        && isValidString(data.model, 1, 80)
+        && data.status is string
+        && data.status in ['online', 'idle', 'offline']
+        && data.battery is number
+        && data.battery >= 0
+        && data.battery <= 100
+        && data.charging is bool
+        && data.connectionType is string
+        && data.connectionType in ['wifi', 'usb', 'cloud']
+        && data.hotspotEnabled is bool
+        && data.locked is bool
+        && data.crossControlEdge is string
+        && data.crossControlEdge in ['left', 'right', 'top', 'bottom']
+        && data.crossControlMode is string
+        && data.crossControlMode in ['shared', 'extend', 'duplicate']
+        && isValidString(data.lastSeen, 1, 40)
+        && isValidString(data.createdAt, 1, 40);
+    }
+
+    function isValidShareItem(data) {
+      let fields = [
+        'ownerId',
+        'title',
+        'kind',
+        'content',
+        'mimeType',
+        'sizeBytes',
+        'sourceDeviceId',
+        'sourceDeviceName',
+        'pinned',
+        'createdAt'
+      ];
+      return data.keys().hasAll(fields)
+        && data.keys().hasOnly(fields)
+        && isValidString(data.ownerId, 1, 128)
+        && isValidString(data.title, 1, 160)
+        && data.kind is string
+        && data.kind in ['text', 'link', 'image', 'file']
+        && isValidString(data.content, 0, 200000)
+        && isValidString(data.mimeType, 1, 100)
+        && data.sizeBytes is number
+        && data.sizeBytes >= 0
+        && data.sizeBytes <= 1000000
+        && isValidString(data.sourceDeviceId, 1, 128)
+        && isValidString(data.sourceDeviceName, 1, 80)
+        && data.pinned is bool
+        && isValidString(data.createdAt, 1, 40);
+    }
+
+    function isValidClipboardItem(data) {
+      let fields = [
+        'ownerId',
+        'content',
+        'kind',
+        'sourceDeviceId',
+        'sourceDeviceName',
+        'pinned',
+        'createdAt'
+      ];
+      return data.keys().hasAll(fields)
+        && data.keys().hasOnly(fields)
+        && isValidString(data.ownerId, 1, 128)
+        && isValidString(data.content, 1, 100000)
+        && data.kind is string
+        && data.kind in ['text', 'link', 'code', 'image']
+        && isValidString(data.sourceDeviceId, 1, 128)
+        && isValidString(data.sourceDeviceName, 1, 80)
+        && data.pinned is bool
+        && isValidString(data.createdAt, 1, 40);
+    }
+
+    function isValidSyncedFile(data) {
+      let fields = [
+        'ownerId',
+        'name',
+        'folder',
+        'mimeType',
+        'sizeBytes',
+        'deviceId',
+        'deviceName',
+        'dataUrl',
+        'notes',
+        'createdAt'
+      ];
+      return data.keys().hasAll(fields)
+        && data.keys().hasOnly(fields)
+        && isValidString(data.ownerId, 1, 128)
+        && isValidString(data.name, 1, 180)
+        && data.folder is string
+        && data.folder in ['Recents', 'Images', 'Videos', 'Documents', 'Downloads']
+        && isValidString(data.mimeType, 1, 100)
+        && data.sizeBytes is number
+        && data.sizeBytes >= 0
+        && data.sizeBytes <= 1000000
+        && isValidString(data.deviceId, 1, 128)
+        && isValidString(data.deviceName, 1, 80)
+        && isValidString(data.dataUrl, 0, 250000)
+        && isValidString(data.notes, 0, 500)
+        && isValidString(data.createdAt, 1, 40);
+    }
+
+    function isValidDeviceNotification(data) {
+      let fields = [
+        'ownerId',
+        'appName',
+        'appIcon',
+        'title',
+        'body',
+        'deviceId',
+        'deviceName',
+        'muted',
+        'read',
+        'replyText',
+        'repliedAt',
+        'createdAt'
+      ];
+      return data.keys().hasAll(fields)
+        && data.keys().hasOnly(fields)
+        && isValidString(data.ownerId, 1, 128)
+        && isValidString(data.appName, 1, 60)
+        && isValidString(data.appIcon, 0, 40)
+        && isValidString(data.title, 1, 160)
+        && isValidString(data.body, 0, 1000)
+        && isValidString(data.deviceId, 1, 128)
+        && isValidString(data.deviceName, 1, 80)
+        && data.muted is bool
+        && data.read is bool
+        && isValidString(data.replyText, 0, 1000)
+        && isValidString(data.repliedAt, 0, 40)
+        && isValidString(data.createdAt, 1, 40);
+    }
+
+    function isValidRtcSession(data) {
+      let fields = [
+        'ownerId',
+        'kind',
+        'hostDeviceId',
+        'hostDeviceName',
+        'viewerDeviceId',
+        'status',
+        'offerSdp',
+        'answerSdp',
+        'hostCandidates',
+        'viewerCandidates',
+        'createdAt',
+        'updatedAt'
+      ];
+      return data.keys().hasAll(fields)
+        && data.keys().hasOnly(fields)
+        && isValidString(data.ownerId, 1, 128)
+        && data.kind is string
+        && data.kind in ['webcam', 'mirror', 'app_stream', 'cast']
+        && isValidString(data.hostDeviceId, 1, 128)
+        && isValidString(data.hostDeviceName, 1, 80)
+        && isValidString(data.viewerDeviceId, 0, 128)
+        && data.status is string
+        && data.status in ['waiting', 'offered', 'answered', 'ended']
+        && isValidString(data.offerSdp, 0, 40000)
+        && isValidString(data.answerSdp, 0, 40000)
+        && isValidString(data.hostCandidates, 0, 40000)
+        && isValidString(data.viewerCandidates, 0, 40000)
+        && isValidString(data.createdAt, 1, 40)
+        && isValidString(data.updatedAt, 1, 40);
+    }
+
+    function isValidUserPreference(data) {
+      let fields = [
+        'ownerId',
+        'themeMode',
+        'accentTheme',
+        'dashboardTiles',
+        'autoClipboardSync',
+        'allowNotifications',
+        'mutedApps',
+        'pairingPin',
+        'updatedAt'
+      ];
+      return data.keys().hasAll(fields)
+        && data.keys().hasOnly(fields)
+        && isValidString(data.ownerId, 1, 128)
+        && data.themeMode is string
+        && data.themeMode in ['dark', 'light']
+        && data.accentTheme is string
+        && data.accentTheme in ['indigo', 'cobalt', 'magenta', 'emerald', 'amber', 'slate']
+        && isValidString(data.dashboardTiles, 0, 2000)
+        && data.autoClipboardSync is bool
+        && data.allowNotifications is bool
+        && isValidString(data.mutedApps, 0, 2000)
+        && isValidString(data.pairingPin, 6, 6)
+        && data.pairingPin.matches('^[0-9]{6}$')
+        && isValidString(data.updatedAt, 1, 40);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /devices/{deviceId} {
+      allow get, list: if isDocOwner();
+      allow create: if isAuthenticated()
+        && isValidDevice(request.resource.data)
+        && request.resource.data.ownerId == request.auth.uid;
+      allow update: if isDocOwner()
+        && isValidDevice(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt']);
+      allow delete: if isDocOwner();
+    }
+
+    match /shareItems/{itemId} {
+      allow get, list: if isDocOwner();
+      allow create: if isAuthenticated()
+        && isValidShareItem(request.resource.data)
+        && request.resource.data.ownerId == request.auth.uid;
+      allow update: if isDocOwner()
+        && isValidShareItem(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt']);
+      allow delete: if isDocOwner();
+    }
+
+    match /clipboardItems/{itemId} {
+      allow get, list: if isDocOwner();
+      allow create: if isAuthenticated()
+        && isValidClipboardItem(request.resource.data)
+        && request.resource.data.ownerId == request.auth.uid;
+      allow update: if isDocOwner()
+        && isValidClipboardItem(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt']);
+      allow delete: if isDocOwner();
+    }
+
+    match /files/{fileId} {
+      allow get, list: if isDocOwner();
+      allow create: if isAuthenticated()
+        && isValidSyncedFile(request.resource.data)
+        && request.resource.data.ownerId == request.auth.uid;
+      allow update: if isDocOwner()
+        && isValidSyncedFile(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt']);
+      allow delete: if isDocOwner();
+    }
+
+    match /notifications/{notificationId} {
+      allow get, list: if isDocOwner();
+      allow create: if isAuthenticated()
+        && isValidDeviceNotification(request.resource.data)
+        && request.resource.data.ownerId == request.auth.uid;
+      allow update: if isDocOwner()
+        && isValidDeviceNotification(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt']);
+      allow delete: if isDocOwner();
+    }
+
+    match /rtcSessions/{sessionId} {
+      allow get, list: if isDocOwner();
+      allow create: if isAuthenticated()
+        && isValidRtcSession(request.resource.data)
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.status == 'waiting';
+      allow update: if isDocOwner()
+        && isValidRtcSession(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt', 'kind', 'hostDeviceId'])
+        && isValidRtcStatusTransition(resource.data.status, request.resource.data.status);
+      allow delete: if isDocOwner();
+    }
+
+    match /userPreferences/{uid} {
+      allow get: if isOwner(uid)
+        && (resource == null || resource.data.ownerId == request.auth.uid);
+      allow list: if isOwner(uid)
+        && resource.data.ownerId == request.auth.uid;
+      allow create: if isOwner(uid)
+        && isValidUserPreference(request.resource.data)
+        && request.resource.data.ownerId == uid;
+      allow update: if isOwner(uid)
+        && isDocOwner()
+        && isValidUserPreference(request.resource.data)
+        && request.resource.data.ownerId == uid
+        && areImmutableFieldsUnchanged(['ownerId']);
+      allow delete: if isOwner(uid)
+        && isDocOwner();
+    }
+
+    // Default deny all unmatched paths and subcollections
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "name": "Quantum Connect",
+  "short_name": "Quantum Connect",
+  "description": "Personal multi-device hub for cross control, app streaming, mobile desktop, webcam, share hub, smart clipboard, and file station.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0B0D14",
+  "theme_color": "#6366F1",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
