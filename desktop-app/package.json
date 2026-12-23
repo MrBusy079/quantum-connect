@@ -3,15 +3,16 @@
   "productName": "Quantum Connect",
   "version": "1.0.0",
   "description": "Quantum Connect — Personal multi-device desktop app with embedded OS clipboard sync, ADB/scrcpy phone mirroring & app streaming, Cross Control, and Share Hub.",
-  "author": "MrBusy079",
+  "homepage": "https://github.com/MrBusy079/quantum-connect",
+  "author": "MrBusy079 <chicago0791152@gmail.com>",
   "license": "MIT",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
     "pack": "electron-builder --dir",
-    "dist:win": "electron-builder --win",
-    "dist:mac": "electron-builder --mac",
-    "dist:linux": "electron-builder --linux"
+    "dist:win": "electron-builder --win --publish never",
+    "dist:mac": "electron-builder --mac --publish never",
+    "dist:linux": "electron-builder --linux --publish never"
   },
   "dependencies": {
     "ws": "^8.18.2"
@@ -44,14 +45,17 @@
           "arch": ["x64"]
         }
       ],
-      "icon": "assets/icon.png",
-      "artifactName": "Quantum-Connect-${version}-Windows-${target}.${ext}"
+      "icon": "assets/icon.png"
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
-      "createStartMenuShortcut": true
+      "createStartMenuShortcut": true,
+      "artifactName": "Quantum-Connect-${version}-Windows-Setup.${ext}"
+    },
+    "portable": {
+      "artifactName": "Quantum-Connect-${version}-Windows-Portable.${ext}"
     },
     "mac": {
       "category": "public.app-category.productivity",
@@ -61,6 +65,7 @@
     },
     "linux": {
       "category": "Utility",
+      "maintainer": "MrBusy079 <chicago0791152@gmail.com>",
       "target": ["AppImage", "deb"],
       "icon": "assets/icon.png",
       "artifactName": "Quantum-Connect-${version}-Linux-${arch}.${ext}"
