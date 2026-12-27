@@ -1,0 +1,41 @@
+name: Build macOS Desktop (Manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag to attach macOS DMG/ZIP to'
+        required: true
+        default: 'v1.2.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build Desktop (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Install Desktop App dependencies
+        working-directory: desktop-app
+        run: npm install
+
+      - name: Build macOS DMG
+        working-directory: desktop-app
+        run: npm run dist:mac
+
+      - name: Attach macOS DMG to Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ inputs.release_tag }}" desktop-app/release/*.dmg desktop-app/release/*.zip --repo "${{ github.repository }}" --clobber
