@@ -13,23 +13,25 @@ jobs:
   build-desktop:
     name: Build Desktop (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: windows-latest
             cmd: npm run dist:win
-          - os: macos-latest
-            cmd: npm run dist:mac
           - os: ubuntu-latest
             cmd: npm run dist:linux
+          - os: macos-latest
+            cmd: npm run dist:mac
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
 
@@ -56,13 +58,14 @@ jobs:
   build-android:
     name: Build Android APK
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Java 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
@@ -84,7 +87,7 @@ jobs:
     name: Publish GitHub Release
     needs: [build-desktop, build-android]
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    if: always() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
 
     steps:
       - name: Download all artifacts
@@ -97,14 +100,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          shopt -s nullglob
+          FILES=(release-assets/*)
+          if [ ${#FILES[@]} -eq 0 ]; then
+            echo "No release assets found to upload."
+            exit 1
+          fi
           TAG="${GITHUB_REF_NAME}"
           if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
             TAG="v1.0.0"
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/* --clobber
+            gh release upload "$TAG" "${FILES[@]}" --clobber
           else
-            gh release create "$TAG" release-assets/* \
+            gh release create "$TAG" "${FILES[@]}" \
               --title "Quantum Connect $TAG" \
-              --notes "Downloadable native installers for Windows (.exe), macOS (.dmg), Linux (.AppImage/.deb), and Android (.apk)."
+              --notes "Downloadable native installers for Quantum Connect (Windows .exe, Linux .AppImage/.deb, Android .apk, and macOS .dmg when runner capacity allows)."
           fi
