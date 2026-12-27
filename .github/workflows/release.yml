@@ -105,10 +105,11 @@ jobs:
           if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
             TAG="v1.1.0"
           fi
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${FILES[@]}" --clobber
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${FILES[@]}" --repo "${{ github.repository }}" --clobber
           else
             gh release create "$TAG" "${FILES[@]}" \
+              --repo "${{ github.repository }}" \
               --title "Quantum Connect $TAG" \
               --notes "Downloadable native installers for Quantum Connect: Windows (.exe Setup & Portable), Linux (.AppImage & .deb), and Android (.apk with native MediaProjection live App Streaming)."
           fi
@@ -145,4 +146,4 @@ jobs:
           if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
             TAG="v1.1.0"
           fi
-          gh release upload "$TAG" desktop-app/release/*.dmg desktop-app/release/*.zip --clobber
+          gh release upload "$TAG" desktop-app/release/*.dmg desktop-app/release/*.zip --repo "${{ github.repository }}" --clobber
