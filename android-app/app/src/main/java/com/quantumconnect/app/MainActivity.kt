@@ -12,8 +12,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
@@ -34,7 +36,36 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 
+class QuantumAndroidJsBridge(
+    private val onRequestStartHost: () -> Unit,
+    private val onRequestStopHost: () -> Unit
+) {
+    @JavascriptInterface
+    fun isAndroidApp(): Boolean = true
+
+    @JavascriptInterface
+    fun getDeviceModel(): String = "${Build.MANUFACTURER} ${Build.MODEL}"
+
+    @JavascriptInterface
+    fun isHosting(): Boolean = QuantumStreamService.isStreaming.value
+
+    @JavascriptInterface
+    fun getHostStreamUrl(): String = QuantumStreamService.streamUrl.value
+
+    @JavascriptInterface
+    fun startHostStream() {
+        onRequestStartHost()
+    }
+
+    @JavascriptInterface
+    fun stopHostStream() {
+        onRequestStopHost()
+    }
+}
+
 class MainActivity : ComponentActivity() {
+
+    private var webViewRef: WebView? = null
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -56,11 +87,24 @@ class MainActivity : ComponentActivity() {
             }
             Toast.makeText(
                 this,
-                "Live App Stream started on port ${QuantumStreamService.STREAM_PORT}",
+                "Now hosting this device's apps for your other devices!",
                 Toast.LENGTH_SHORT
             ).show()
+            notifyWebHostState()
         } else {
             Toast.makeText(this, "Screen capture permission canceled", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun notifyWebHostState() {
+        val url = QuantumStreamService.streamUrl.value
+        val streaming = QuantumStreamService.isStreaming.value
+        val model = "${Build.MANUFACTURER} ${Build.MODEL}".replace("'", "")
+        webViewRef?.post {
+            webViewRef?.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('quantum-android-host-state', { detail: { streaming: $streaming, streamUrl: '$url', deviceModel: '$model' } }));",
+                null
+            )
         }
     }
 
@@ -74,7 +118,8 @@ class MainActivity : ComponentActivity() {
             action = QuantumStreamService.ACTION_STOP
         }
         startService(stopIntent)
-        Toast.makeText(this, "Live App Stream stopped", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Stopped hosting apps", Toast.LENGTH_SHORT).show()
+        notifyWebHostState()
     }
 
     private fun copyText(label: String, text: String) {
@@ -100,6 +145,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             QuantumConnectAndroidApp(
                 initialUrl = initialUrl,
+                onAttachWebView = { wv -> webViewRef = wv },
                 onStartStream = { requestStartLiveStream() },
                 onStopStream = { stopLiveStream() },
                 onCopyStreamUrl = { url -> copyText("Quantum Stream URL", url) },
@@ -108,7 +154,8 @@ class MainActivity : ComponentActivity() {
                 },
                 onOpenNotificationAccess = {
                     startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                }
+                },
+                onHostStateChanged = { notifyWebHostState() }
             )
         }
     }
@@ -118,11 +165,13 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun QuantumConnectAndroidApp(
     initialUrl: String,
+    onAttachWebView: (WebView) -> Unit,
     onStartStream: () -> Unit,
     onStopStream: () -> Unit,
     onCopyStreamUrl: (String) -> Unit,
     onOpenInBrowser: (String) -> Unit,
-    onOpenNotificationAccess: () -> Unit
+    onOpenNotificationAccess: () -> Unit,
+    onHostStateChanged: () -> Unit
 ) {
     var hubUrl by remember { mutableStateOf(initialUrl) }
     var editingUrl by remember { mutableStateOf(false) }
@@ -130,6 +179,10 @@ fun QuantumConnectAndroidApp(
     val recentCount by QuantumNotificationListener.recentNotificationCount.collectAsState()
     val isStreaming by QuantumStreamService.isStreaming.collectAsState()
     val streamUrl by QuantumStreamService.streamUrl.collectAsState()
+
+    LaunchedEffect(isStreaming, streamUrl) {
+        onHostStateChanged()
+    }
 
     val obsidian = Color(0xFF0B0D14)
     val surface = Color(0xFF171B2A)
@@ -167,7 +220,7 @@ fun QuantumConnectAndroidApp(
                         fontSize = 15.sp
                     )
                     Text(
-                        text = if (isStreaming) "App Stream LIVE" else "$recentCount alerts captured",
+                        text = if (isStreaming) "Hosting THIS device's apps" else "${Build.MODEL} · $recentCount alerts",
                         color = if (isStreaming) emerald else Color(0xFF98A2BD),
                         fontSize = 11.sp
                     )
@@ -183,7 +236,7 @@ fun QuantumConnectAndroidApp(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                     ) {
                         Text(
-                            text = if (isStreaming) "Stop Stream" else "Live Stream",
+                            text = if (isStreaming) "Stop Hosting" else "Host My Apps",
                             fontSize = 11.sp,
                             color = Color.White
                         )
@@ -205,7 +258,7 @@ fun QuantumConnectAndroidApp(
                 }
             }
 
-            // Live Stream URL Banner (shown whenever streaming is active)
+            // Live Host URL Banner (use this address on your OTHER device — tablet/PC — to view this device's apps)
             if (isStreaming && streamUrl.isNotEmpty()) {
                 Row(
                     modifier = Modifier
@@ -217,7 +270,7 @@ fun QuantumConnectAndroidApp(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Open on your PC or paste into App Streaming:",
+                            text = "Hosting THIS device's apps — connect from your OTHER device:",
                             color = Color(0xFFA7F3D0),
                             fontSize = 10.sp
                         )
@@ -235,7 +288,7 @@ fun QuantumConnectAndroidApp(
                         shape = RoundedCornerShape(999.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                     ) {
-                        Text("Copy URL", fontSize = 11.sp, color = Color(0xFF052E16))
+                        Text("Copy", fontSize = 11.sp, color = Color(0xFF052E16))
                     }
                 }
             }
@@ -278,7 +331,7 @@ fun QuantumConnectAndroidApp(
                 }
             }
 
-            // Full Quantum Connect Hub WebView
+            // Full Quantum Connect Hub WebView (with MIXED_CONTENT_ALWAYS_ALLOW so Tablet APK can stream Phone's LAN video inline!)
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
@@ -286,12 +339,21 @@ fun QuantumConnectAndroidApp(
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.mediaPlaybackRequiresUserGesture = false
+                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                        addJavascriptInterface(
+                            QuantumAndroidJsBridge(
+                                onRequestStartHost = onStartStream,
+                                onRequestStopHost = onStopStream
+                            ),
+                            "quantumAndroid"
+                        )
                         webViewClient = WebViewClient()
                         webChromeClient = object : WebChromeClient() {
                             override fun onPermissionRequest(request: PermissionRequest) {
                                 request.grant(request.resources)
                             }
                         }
+                        onAttachWebView(this)
                         loadUrl(hubUrl)
                     }
                 },

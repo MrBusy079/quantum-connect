@@ -700,6 +700,52 @@ export function useQuantumStore() {
     [showToast, updateDevice],
   );
 
+  const publishLanAppStreamHost = useCallback(
+    async (lanUrl: string, hostDeviceId: string, hostDeviceName: string): Promise<string | null> => {
+      const u = auth.currentUser;
+      if (!u) return null;
+      const now = new Date().toISOString();
+      const initialDoc: Omit<RtcSession, 'id'> = {
+        ownerId: u.uid,
+        kind: 'app_stream',
+        hostDeviceId: hostDeviceId.slice(0, 128),
+        hostDeviceName: hostDeviceName.slice(0, 80),
+        viewerDeviceId: '',
+        status: 'waiting',
+        offerSdp: '',
+        answerSdp: '',
+        hostCandidates: '[]',
+        viewerCandidates: '[]',
+        createdAt: now,
+        updatedAt: now,
+      };
+      try {
+        const ref = await addDoc(collection(db, 'rtcSessions'), initialDoc);
+        await updateDoc(doc(db, 'rtcSessions', ref.id), {
+          status: 'offered',
+          offerSdp: JSON.stringify({ type: 'lan-app-stream', lanUrl }),
+          updatedAt: new Date().toISOString(),
+        });
+        return ref.id;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, 'rtcSessions');
+      }
+    },
+    [],
+  );
+
+  const endRtcSession = useCallback(async (sessionId: string) => {
+    if (!auth.currentUser || !sessionId) return;
+    try {
+      await updateDoc(doc(db, 'rtcSessions', sessionId), {
+        status: 'ended',
+        updatedAt: new Date().toISOString(),
+      });
+    } catch {
+      // Best-effort cleanup
+    }
+  }, []);
+
   return {
     user,
     authReady,
@@ -744,5 +790,7 @@ export function useQuantumStore() {
     deleteNotification,
     toggleMuteApp,
     updateCrossControl,
+    publishLanAppStreamHost,
+    endRtcSession,
   };
 }

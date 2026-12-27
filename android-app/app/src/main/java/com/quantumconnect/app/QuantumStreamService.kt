@@ -9,7 +9,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.PixelFormat
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
@@ -35,6 +38,7 @@ import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
 
@@ -84,6 +88,7 @@ class QuantumStreamService : Service() {
     private var serverSocket: ServerSocket? = null
     private val clientPool = Executors.newCachedThreadPool()
     private val latestJpeg = AtomicReference<ByteArray?>(null)
+    private val iconCache = ConcurrentHashMap<String, ByteArray>()
     @Volatile private var running = false
     private var captureWidth = 720
     private var captureHeight = 1280
@@ -135,8 +140,8 @@ class QuantumStreamService : Service() {
             Notification.Builder(this)
         }
         val notification = builder
-            .setContentTitle("Quantum Connect App Stream Active")
-            .setContentText("Live at http://$ip:$STREAM_PORT")
+            .setContentTitle("Quantum Connect Hosting Apps")
+            .setContentText("Ready for your other devices at http://$ip:$STREAM_PORT")
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setOngoing(true)
             .build()
@@ -256,6 +261,30 @@ class QuantumStreamService : Service() {
         }
     }
 
+    private fun parseQueryParam(queryStr: String, key: String): String {
+        return queryStr.split("&")
+            .firstOrNull { it.startsWith("$key=") }
+            ?.substringAfter("$key=")
+            ?.let { URLDecoder.decode(it, "UTF-8") }
+            .orEmpty()
+    }
+
+    private fun drawableToPngBytes(drawable: Drawable): ByteArray {
+        val size = 96
+        val bmp = if (drawable is BitmapDrawable && drawable.bitmap != null) {
+            Bitmap.createScaledBitmap(drawable.bitmap, size, size, true)
+        } else {
+            Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).also { b ->
+                val c = Canvas(b)
+                drawable.setBounds(0, 0, size, size)
+                drawable.draw(c)
+            }
+        }
+        val out = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.PNG, 90, out)
+        return out.toByteArray()
+    }
+
     private fun handleClient(socket: Socket) {
         socket.use { s ->
             try {
@@ -268,7 +297,6 @@ class QuantumStreamService : Service() {
                 val pathOnly = rawPath.substringBefore("?")
                 val queryStr = rawPath.substringAfter("?", "")
 
-                // Drain HTTP headers
                 while (true) {
                     val line = reader.readLine() ?: break
                     if (line.isEmpty()) break
@@ -304,6 +332,7 @@ class QuantumStreamService : Service() {
                         val seen = HashSet<String>()
                         for (ri in resolved) {
                             val pkg = ri.activityInfo?.packageName ?: continue
+                            if (pkg == applicationContext.packageName) continue
                             if (!seen.add(pkg)) continue
                             val label = ri.loadLabel(packageManager)?.toString() ?: pkg
                             arr.put(JSONObject().apply {
@@ -311,16 +340,26 @@ class QuantumStreamService : Service() {
                                 put("packageName", pkg)
                             })
                         }
-                        val payload = JSONObject().apply { put("apps", arr) }.toString()
+                        val payload = JSONObject().apply {
+                            put("device", "${Build.MANUFACTURER} ${Build.MODEL}")
+                            put("apps", arr)
+                        }.toString()
                         writeCorsResponse(out, "200 OK", "application/json", payload.toByteArray())
                     }
 
+                    "/icon" -> {
+                        val pkg = parseQueryParam(queryStr, "pkg")
+                        val pngBytes = iconCache[pkg] ?: try {
+                            val d = packageManager.getApplicationIcon(pkg)
+                            drawableToPngBytes(d).also { iconCache[pkg] = it }
+                        } catch (_: Exception) {
+                            createFallbackFrame()
+                        }
+                        writeCorsResponse(out, "200 OK", "image/png", pngBytes)
+                    }
+
                     "/launch" -> {
-                        val pkgParam = queryStr.split("&")
-                            .firstOrNull { it.startsWith("pkg=") }
-                            ?.substringAfter("pkg=")
-                            ?.let { URLDecoder.decode(it, "UTF-8") }
-                            .orEmpty()
+                        val pkgParam = parseQueryParam(queryStr, "pkg")
                         val launch = if (pkgParam.isNotEmpty()) {
                             packageManager.getLaunchIntentForPackage(pkgParam)
                         } else null
@@ -335,6 +374,22 @@ class QuantumStreamService : Service() {
                         val json = JSONObject().apply {
                             put("ok", ok)
                             put("packageName", pkgParam)
+                        }.toString()
+                        writeCorsResponse(out, "200 OK", "application/json", json.toByteArray())
+                    }
+
+                    "/nav" -> {
+                        val action = parseQueryParam(queryStr, "action")
+                        if (action == "home") {
+                            val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+                                addCategory(Intent.CATEGORY_HOME)
+                                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                            }
+                            startActivity(homeIntent)
+                        }
+                        val json = JSONObject().apply {
+                            put("ok", true)
+                            put("action", action)
                         }.toString()
                         writeCorsResponse(out, "200 OK", "application/json", json.toByteArray())
                     }
@@ -423,17 +478,40 @@ class QuantumStreamService : Service() {
         <head>
           <meta charset="utf-8" />
           <meta name="viewport" content="width=device-width,initial-scale=1" />
-          <title>Quantum Connect — Live Phone App Stream</title>
+          <title>Quantum Connect — Live App Stream (${Build.MANUFACTURER} ${Build.MODEL})</title>
           <style>
-            body{margin:0;background:#0B0D14;color:#F3F6FF;font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;min-height:100vh;padding:16px;box-sizing:border-box}
-            .bar{display:flex;gap:12px;align-items:center;margin-bottom:14px;background:#171B2A;padding:10px 18px;border-radius:999px;border:1px solid rgba(255,255,255,.1)}
-            .dot{width:10px;height:10px;border-radius:50%;background:#10B981}
-            img{max-height:84vh;max-width:95vw;border-radius:22px;border:2px solid rgba(255,255,255,.15);box-shadow:0 24px 60px rgba(0,0,0,.6)}
+            body{margin:0;background:#0B0D14;color:#F3F6FF;font-family:system-ui,sans-serif;display:flex;gap:16px;min-height:100vh;padding:16px;box-sizing:border-box}
+            .col{display:flex;flex-direction:column;align-items:center}
+            .apps{width:300px;background:#171B2A;border-radius:20px;padding:14px;border:1px solid rgba(255,255,255,.1);overflow-y:auto;max-height:92vh}
+            .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:10px}
+            .app{background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.08);border-radius:14px;padding:8px;color:#fff;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:6px;font-size:11px;text-align:center}
+            .app:hover{background:rgba(99,102,241,.25);border-color:#6366F1}
+            .app img{width:36px;height:36px;border-radius:10px}
+            .stream{max-height:86vh;max-width:62vw;border-radius:22px;border:2px solid rgba(255,255,255,.15);box-shadow:0 24px 60px rgba(0,0,0,.6)}
+            @media(max-width:780px){body{flex-direction:column}.apps{width:100%;max-height:36vh}.stream{max-width:94vw;max-height:55vh}}
           </style>
         </head>
         <body>
-          <div class="bar"><span class="dot"></span><strong>Quantum Connect Live App Stream</strong><span>${Build.MANUFACTURER} ${Build.MODEL}</span></div>
-          <img src="/stream" alt="Live Phone Stream" />
+          <div class="col" style="flex:1">
+            <img class="stream" src="/stream" alt="Live App Stream" />
+          </div>
+          <div class="apps">
+            <strong>Apps on ${Build.MANUFACTURER} ${Build.MODEL}</strong>
+            <div class="grid" id="grid">Loading apps...</div>
+          </div>
+          <script>
+            fetch('/apps').then(r=>r.json()).then(d=>{
+              const g=document.getElementById('grid');
+              g.innerHTML='';
+              (d.apps||[]).sort((a,b)=>a.name.localeCompare(b.name)).forEach(a=>{
+                const b=document.createElement('button');
+                b.className='app';
+                b.innerHTML='<img src="/icon?pkg='+encodeURIComponent(a.packageName)+'" /><span>'+a.name.slice(0,14)+'</span>';
+                b.onclick=()=>fetch('/launch?pkg='+encodeURIComponent(a.packageName),{method:'POST'});
+                g.appendChild(b);
+              });
+            });
+          </script>
         </body>
         </html>
     """.trimIndent()

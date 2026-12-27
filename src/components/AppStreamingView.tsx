@@ -1,38 +1,54 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AppWindow,
-  ArrowLeft,
+  ArrowRight,
   ExternalLink,
-  Maximize2,
-  Minimize2,
+  Home,
+  Laptop,
+  MonitorUp,
   Radio,
   RefreshCw,
   Search,
   Smartphone,
   StopCircle,
   Wifi,
-  X,
 } from 'lucide-react';
-import { PHONE_APPS } from '../lib/previewData';
 import type { BridgeStatus } from '../lib/bridgeClient';
 import { bridgeClient } from '../lib/bridgeClient';
-import type { PhoneAppEntry } from '../types';
+import { detectCurrentDeviceInfo } from '../lib/previewData';
+import { useWebRtcStream } from '../hooks/useWebRtcStream';
+import type { RtcSession } from '../types';
+
+interface QuantumAndroidBridge {
+  isAndroidApp?: () => boolean;
+  getDeviceModel?: () => string;
+  isHosting?: () => boolean;
+  getHostStreamUrl?: () => string;
+  startHostStream?: () => void;
+  stopHostStream?: () => void;
+}
+
+interface RemoteAndroidApp {
+  name: string;
+  packageName: string;
+}
 
 interface AppStreamingViewProps {
   deviceName: string;
+  rtcSessions: RtcSession[];
   bridgeStatus: BridgeStatus;
+  onEnsureAuth: () => Promise<unknown>;
+  onPublishLanHost: (lanUrl: string, hostDeviceId: string, hostDeviceName: string) => Promise<string | null>;
+  onEndRtcSession: (sessionId: string) => Promise<void>;
   onNotify: (msg: string) => void;
-}
-
-interface StreamedWindow {
-  app: PhoneAppEntry;
-  expanded: boolean;
-  notesText: string;
 }
 
 const LOCAL_PROXY_BASE = 'http://127.0.0.1:52022';
 
-function normalizePhoneOrigin(raw: string): string {
+function getAndroidBridge(): QuantumAndroidBridge | undefined {
+  return (window as unknown as { quantumAndroid?: QuantumAndroidBridge }).quantumAndroid;
+}
+
+function normalizeOrigin(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, '');
   if (!trimmed) return '';
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
@@ -40,84 +56,161 @@ function normalizePhoneOrigin(raw: string): string {
   return `http://${trimmed}:8765`;
 }
 
+function parseLanStreamOffer(offerSdp: string): string | null {
+  if (!offerSdp) return null;
+  try {
+    const parsed = JSON.parse(offerSdp) as { type?: string; lanUrl?: string };
+    if (parsed.type === 'lan-app-stream' && typeof parsed.lanUrl === 'string' && parsed.lanUrl) {
+      return parsed.lanUrl;
+    }
+  } catch {
+    // WebRTC SDP JSON
+  }
+  return null;
+}
+
 export const AppStreamingView: React.FC<AppStreamingViewProps> = ({
-  deviceName,
+  rtcSessions,
   bridgeStatus,
+  onEnsureAuth,
+  onPublishLanHost,
+  onEndRtcSession,
   onNotify,
 }) => {
-  const [search, setSearch] = useState('');
-  const [category, setCategory] = useState<'All' | PhoneAppEntry['category']>('All');
-  const [openWindows, setOpenWindows] = useState<StreamedWindow[]>([]);
+  const androidBridge = getAndroidBridge();
+  const isAndroidApk = Boolean(androidBridge?.isAndroidApp?.());
+  const detectedInfo = useMemo(() => detectCurrentDeviceInfo(), []);
+  const thisDeviceName =
+    (isAndroidApk && androidBridge?.getDeviceModel?.()) || detectedInfo.name;
 
-  // Direct Android APK Wi-Fi Stream state
-  const [phoneInput, setPhoneInput] = useState('');
-  const [connectedPhoneUrl, setConnectedPhoneUrl] = useState('');
-  const [connectedPhoneModel, setConnectedPhoneModel] = useState('');
-  const [livePhoneApps, setLivePhoneApps] = useState<PhoneAppEntry[]>([]);
+  // Stable per-tab device instance ID so a device never lists its own hosted stream as a remote target
+  const instanceIdRef = useRef<string>(
+    `dev-${Math.random().toString(36).slice(2, 10)}`,
+  );
+
+  // Explicit Role: 'receive' (pull apps FROM another device onto THIS screen) vs 'host' (share THIS device's apps to another screen)
+  const [roleTab, setRoleTab] = useState<'receive' | 'host'>('receive');
+
+  // Host state (when THIS device is sharing its own apps)
+  const [thisHostUrl, setThisHostUrl] = useState<string>(() =>
+    isAndroidApk && androidBridge?.isHosting?.() ? androidBridge.getHostStreamUrl?.() || '' : '',
+  );
+  const [publishedLanSessionId, setPublishedLanSessionId] = useState<string | null>(null);
+
+  // Receiver state (streaming FROM a remote source device ONTO this device)
+  const [remoteInput, setRemoteInput] = useState('');
+  const [remoteSourceUrl, setRemoteSourceUrl] = useState('');
+  const [remoteSourceName, setRemoteSourceName] = useState('');
+  const [remoteApps, setRemoteApps] = useState<RemoteAndroidApp[]>([]);
+  const [activeAppName, setActiveAppName] = useState('');
+  const [search, setSearch] = useState('');
   const [connecting, setConnecting] = useState(false);
 
-  const isHttpsPage = window.location.protocol === 'https:';
-  const useBridgeProxy = bridgeStatus.connected;
+  // WebRTC streaming (for PC -> Tablet/Phone or cross-network streaming)
+  const rtc = useWebRtcStream();
+  const rtcVideoRef = useRef<HTMLVideoElement | null>(null);
+  const liveRtcStream = rtc.remoteStream || rtc.localStream;
 
-  const buildPhoneEndpoint = (origin: string, path: string) => {
-    if (useBridgeProxy) {
+  useEffect(() => {
+    if (rtcVideoRef.current) {
+      rtcVideoRef.current.srcObject = liveRtcStream;
+    }
+  }, [liveRtcStream]);
+
+  // Listen for native Android host state events from MainActivity.kt
+  useEffect(() => {
+    const handler = async (ev: Event) => {
+      const detail = (ev as CustomEvent<{ streaming?: boolean; streamUrl?: string; deviceModel?: string }>).detail;
+      if (!detail) return;
+      if (detail.streaming && detail.streamUrl) {
+        setThisHostUrl(detail.streamUrl);
+        setRoleTab('host');
+        const id = await onPublishLanHost(
+          detail.streamUrl,
+          instanceIdRef.current,
+          detail.deviceModel || thisDeviceName,
+        );
+        if (id) setPublishedLanSessionId(id);
+      } else {
+        setThisHostUrl('');
+        if (publishedLanSessionId) {
+          await onEndRtcSession(publishedLanSessionId);
+          setPublishedLanSessionId(null);
+        }
+      }
+    };
+    window.addEventListener('quantum-android-host-state', handler);
+    return () => window.removeEventListener('quantum-android-host-state', handler);
+  }, [onEndRtcSession, onPublishLanHost, publishedLanSessionId, thisDeviceName]);
+
+  // Android APK WebView allows MIXED_CONTENT_ALWAYS_ALLOW, and Desktop App runs local 127.0.0.1:52022 proxy
+  const isHttpsPage = window.location.protocol === 'https:';
+  const canRenderInlineLan = !isHttpsPage || bridgeStatus.connected || isAndroidApk;
+
+  const buildRemoteEndpoint = (origin: string, path: string) => {
+    if (bridgeStatus.connected) {
       return `${LOCAL_PROXY_BASE}/phone-proxy?target=${encodeURIComponent(`${origin}${path}`)}`;
     }
     return `${origin}${path}`;
   };
 
-  const handleConnectPhoneStream = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const origin = normalizePhoneOrigin(phoneInput);
+  // Discover OTHER devices hosting apps on the user's account (explicitly excluding THIS device!)
+  const otherHostingSessions = useMemo(() => {
+    return rtcSessions
+      .filter((s) => s.kind === 'app_stream' && s.status !== 'ended')
+      .filter((s) => s.hostDeviceId !== instanceIdRef.current)
+      .filter((s) => {
+        const lanUrl = parseLanStreamOffer(s.offerSdp);
+        if (lanUrl && thisHostUrl && lanUrl === thisHostUrl) return false;
+        return true;
+      });
+  }, [rtcSessions, thisHostUrl]);
+
+  const connectToRemoteLanDevice = async (rawOrigin: string, labelHint?: string) => {
+    const origin = normalizeOrigin(rawOrigin);
     if (!origin) {
-      onNotify('Enter the Wi-Fi stream address shown in your Quantum Connect Android app (e.g. 192.168.1.42:8765).');
+      onNotify('Enter the stream address from your OTHER device (the one whose apps you want to stream).');
+      return;
+    }
+
+    // Prevent streaming a device back to itself!
+    if (thisHostUrl && normalizeOrigin(thisHostUrl) === origin) {
+      onNotify(
+        'That is THIS device\'s own address. Enter the address from your OTHER device (e.g. your phone) to stream its apps here.',
+      );
       return;
     }
 
     setConnecting(true);
     try {
-      const statusRes = await fetch(buildPhoneEndpoint(origin, '/status'));
+      const statusRes = await fetch(buildRemoteEndpoint(origin, '/status'));
       if (!statusRes.ok) throw new Error(`HTTP ${statusRes.status}`);
-      const statusData = (await statusRes.json()) as { device?: string; streaming?: boolean };
-      setConnectedPhoneUrl(origin);
-      setConnectedPhoneModel(statusData.device || deviceName);
+      const statusData = (await statusRes.json()) as { device?: string };
+      const remoteName = statusData.device || labelHint || origin;
 
-      // Load real installed launchable Android apps from phone
-      try {
-        const appsRes = await fetch(buildPhoneEndpoint(origin, '/apps'));
-        if (appsRes.ok) {
-          const appsData = (await appsRes.json()) as {
-            apps?: { name: string; packageName: string }[];
-          };
-          if (Array.isArray(appsData.apps) && appsData.apps.length > 0) {
-            const mapped: PhoneAppEntry[] = appsData.apps
-              .sort((a, b) => a.name.localeCompare(b.name))
-              .map((a, idx) => ({
-                id: a.packageName,
-                name: a.name,
-                packageName: a.packageName,
-                category: 'System',
-                color: ['#6366F1', '#3B82F6', '#10B981', '#EC4899', '#F59E0B', '#8B5CF6'][idx % 6],
-                icon: a.name.slice(0, 1).toUpperCase(),
-              }));
-            setLivePhoneApps(mapped);
-          }
-        }
-      } catch {
-        // Fallback to default app catalog
+      setRemoteSourceUrl(origin);
+      setRemoteSourceName(remoteName);
+      setActiveAppName('');
+
+      // Fetch the REAL installed apps from the remote source device
+      const appsRes = await fetch(buildRemoteEndpoint(origin, '/apps'));
+      if (appsRes.ok) {
+        const appsData = (await appsRes.json()) as { apps?: RemoteAndroidApp[] };
+        const sorted = (appsData.apps || []).sort((a, b) => a.name.localeCompare(b.name));
+        setRemoteApps(sorted);
       }
 
-      onNotify(`Connected to live App Stream on ${statusData.device || origin}`);
+      onNotify(`Connected! Streaming apps FROM ${remoteName} TO ${thisDeviceName}`);
     } catch {
-      if (isHttpsPage && !useBridgeProxy) {
-        setConnectedPhoneUrl(origin);
-        setConnectedPhoneModel(deviceName);
+      if (!canRenderInlineLan) {
+        setRemoteSourceUrl(origin);
+        setRemoteSourceName(labelHint || origin);
         onNotify(
-          'Browser blocked HTTPS→LAN proxy without the Desktop App. Click "Open Direct Live Viewer" to view your phone stream immediately, or install the Desktop App for inline streaming!',
+          'Your browser blocks direct HTTP video inside HTTPS without the Desktop App or Android APK. Click "Open Direct Live Viewer" to watch immediately!',
         );
       } else {
         onNotify(
-          `Could not reach ${origin}. Make sure you tapped "Live Stream" in the Quantum Connect Android app and both devices are on the same Wi-Fi.`,
+          `Could not reach ${origin}. Make sure you tapped "Host My Apps" on the OTHER device and both are on the same Wi-Fi.`,
         );
       }
     } finally {
@@ -125,326 +218,420 @@ export const AppStreamingView: React.FC<AppStreamingViewProps> = ({
     }
   };
 
-  const disconnectPhoneStream = () => {
-    setConnectedPhoneUrl('');
-    setConnectedPhoneModel('');
-    setLivePhoneApps([]);
-    onNotify('Disconnected phone app stream');
-  };
-
-  const activeCatalog = livePhoneApps.length > 0 ? livePhoneApps : PHONE_APPS;
-
-  const filtered = activeCatalog.filter((app) => {
-    const matchCat = livePhoneApps.length > 0 || category === 'All' || app.category === category;
-    const matchQ =
-      !search.trim() ||
-      app.name.toLowerCase().includes(search.toLowerCase()) ||
-      app.packageName.toLowerCase().includes(search.toLowerCase());
-    return matchCat && matchQ;
-  });
-
-  const launchApp = async (app: PhoneAppEntry) => {
-    // 1. If connected to Android APK Live Stream, launch the REAL app on the phone immediately
-    if (connectedPhoneUrl) {
-      try {
-        await fetch(
-          buildPhoneEndpoint(connectedPhoneUrl, `/launch?pkg=${encodeURIComponent(app.packageName)}`),
-          { method: 'POST' },
-        );
-        onNotify(`Opened ${app.name} live on ${connectedPhoneModel || deviceName}`);
-      } catch {
-        onNotify(`Sent launch request for ${app.name}`);
-      }
+  const handleLaunchRemoteApp = async (app: RemoteAndroidApp) => {
+    if (!remoteSourceUrl) return;
+    setActiveAppName(app.name);
+    try {
+      await fetch(
+        buildRemoteEndpoint(remoteSourceUrl, `/launch?pkg=${encodeURIComponent(app.packageName)}`),
+        { method: 'POST' },
+      );
+      onNotify(`Launched ${app.name} on ${remoteSourceName} — streaming here live`);
+    } catch {
+      onNotify(`Unable to launch ${app.name} on ${remoteSourceName}`);
     }
 
-    // 2. If Desktop App / PC Bridge has ADB + scrcpy, also pop out native window
     if (bridgeStatus.connected && bridgeStatus.adbDevices.length > 0 && bridgeStatus.scrcpyAvailable) {
       bridgeClient.launchScrcpyApp(app.packageName, bridgeStatus.adbDevices[0].serial);
-      onNotify(`Launching native ${app.name} window via PC Bridge (scrcpy)`);
     }
-
-    setOpenWindows((prev) => {
-      if (prev.some((w) => w.app.id === app.id)) return prev;
-      return [...prev, { app, expanded: false, notesText: '' }];
-    });
   };
 
-  const closeWindow = (appId: string) => {
-    setOpenWindows((prev) => prev.filter((w) => w.app.id !== appId));
+  const handleRemoteHome = async () => {
+    if (!remoteSourceUrl) return;
+    try {
+      await fetch(buildRemoteEndpoint(remoteSourceUrl, '/nav?action=home'), { method: 'POST' });
+    } catch {
+      // ignore
+    }
   };
 
-  const toggleExpand = (appId: string) => {
-    setOpenWindows((prev) =>
-      prev.map((w) => (w.app.id === appId ? { ...w, expanded: !w.expanded } : w)),
-    );
+  const handleStartHostThisDevice = async () => {
+    if (isAndroidApk && androidBridge?.startHostStream) {
+      androidBridge.startHostStream();
+      return;
+    }
+    // PC / Desktop browser: host a PC screen or app window via WebRTC so Tablet/Phone can view it
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: 60 },
+        audio: true,
+      });
+      await onEnsureAuth();
+      await rtc.startHosting(stream, 'app_stream', instanceIdRef.current, thisDeviceName);
+      onNotify(`Now hosting ${thisDeviceName} — open App Streaming on your other device to view!`);
+    } catch {
+      onNotify('Screen/window capture was canceled or is not supported in this browser.');
+    }
   };
+
+  const handleStopHostThisDevice = async () => {
+    if (isAndroidApk && androidBridge?.stopHostStream) {
+      androidBridge.stopHostStream();
+    }
+    if (publishedLanSessionId) {
+      await onEndRtcSession(publishedLanSessionId);
+      setPublishedLanSessionId(null);
+    }
+    await rtc.stopStream();
+    setThisHostUrl('');
+    onNotify('Stopped hosting this device');
+  };
+
+  const filteredApps = remoteApps.filter(
+    (a) =>
+      !search.trim() ||
+      a.name.toLowerCase().includes(search.toLowerCase()) ||
+      a.packageName.toLowerCase().includes(search.toLowerCase()),
+  );
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+      {/* Header + Clear Direction Indicator */}
+      <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
         <div>
           <h1 className="font-display text-2xl font-bold">App Streaming</h1>
           <p className="text-xs text-[var(--qc-text-muted)]">
-            Stream real apps from <span className="font-semibold text-[var(--qc-text)]">{connectedPhoneModel || deviceName}</span> over Wi-Fi or native ADB/scrcpy
+            Stream real apps from one device onto another — just like Motorola Smart Connect. This device:{' '}
+            <span className="font-semibold text-[var(--qc-text)]">{thisDeviceName}</span>
           </p>
         </div>
 
-        <div className="relative w-full sm:w-72">
-          <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[var(--qc-text-dim)]" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filter mobile apps..."
-            className="w-full rounded-full border border-[var(--qc-border)] bg-[var(--qc-surface-2)] py-2 pl-9 pr-4 text-sm outline-none focus:border-indigo-400"
-          />
+        {/* Explicit Two-Role Switcher */}
+        <div className="flex rounded-full border border-[var(--qc-border)] bg-[var(--qc-surface-2)] p-1">
+          <button
+            type="button"
+            onClick={() => setRoleTab('receive')}
+            className={`rounded-full px-4 py-1.5 text-xs font-semibold transition ${
+              roleTab === 'receive' ? 'qc-gradient text-white shadow' : 'text-[var(--qc-text-muted)]'
+            }`}
+          >
+            Stream From Another Device
+          </button>
+          <button
+            type="button"
+            onClick={() => setRoleTab('host')}
+            className={`rounded-full px-4 py-1.5 text-xs font-semibold transition ${
+              roleTab === 'host' ? 'qc-gradient text-white shadow' : 'text-[var(--qc-text-muted)]'
+            }`}
+          >
+            Host This Device&apos;s Apps
+          </button>
         </div>
       </div>
 
-      {/* Live Android APK Wi-Fi Stream Connector */}
-      <div className="qc-card qc-hero-aurora p-5">
-        <div className="relative z-10 flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
-          <div>
-            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-emerald-400">
-              <Radio className="h-4 w-4" />
-              Live Android APK Wi-Fi App Stream
-            </div>
-            <p className="mt-1 text-xs text-[var(--qc-text-muted)]">
-              Open <strong>Quantum Connect</strong> on your Android phone, tap <strong>Live Stream</strong>, and paste the address shown (e.g. <code className="font-mono text-[var(--qc-text)]">192.168.1.42:8765</code>).
-            </p>
-          </div>
-
-          <form onSubmit={handleConnectPhoneStream} className="flex flex-wrap items-center gap-2">
-            <input
-              type="text"
-              value={phoneInput}
-              onChange={(e) => setPhoneInput(e.target.value)}
-              placeholder="http://192.168.x.x:8765"
-              className="w-56 rounded-full border border-[var(--qc-border)] bg-[var(--qc-surface-2)] px-4 py-2 font-mono text-xs outline-none focus:border-indigo-400"
-            />
-            {!connectedPhoneUrl ? (
-              <button
-                type="submit"
-                disabled={connecting}
-                className="qc-gradient inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold text-white shadow-lg disabled:opacity-60"
-              >
-                <Wifi className="h-3.5 w-3.5" />
-                {connecting ? 'Connecting...' : 'Connect Phone Stream'}
-              </button>
-            ) : (
-              <>
-                <a
-                  href={connectedPhoneUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/50 bg-emerald-500/15 px-4 py-2 text-xs font-semibold text-emerald-300"
-                >
-                  <ExternalLink className="h-3.5 w-3.5" />
-                  Open Direct Live Viewer
-                </a>
-                <button
-                  type="button"
-                  onClick={disconnectPhoneStream}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-rose-500/20 px-4 py-2 text-xs font-semibold text-rose-300"
-                >
-                  <StopCircle className="h-3.5 w-3.5" />
-                  Disconnect
-                </button>
-              </>
-            )}
-          </form>
-        </div>
-
-        {/* Live Inline Video Viewport when connected via Desktop App Proxy or HTTP */}
-        {connectedPhoneUrl && (
-          <div className="relative z-10 mt-5 flex flex-col items-center gap-3 rounded-2xl border border-[var(--qc-border)] bg-black/80 p-4">
-            <div className="flex w-full items-center justify-between text-xs text-slate-300">
-              <span className="inline-flex items-center gap-2 font-semibold text-emerald-400">
-                <span className="h-2 w-2 rounded-full bg-emerald-400" />
-                LIVE · {connectedPhoneModel || connectedPhoneUrl}
-              </span>
-              <span className="text-[11px] text-slate-400">
-                Click any app below to launch it live on your phone
-              </span>
-            </div>
-            {!isHttpsPage || useBridgeProxy ? (
-              <img
-                src={buildPhoneEndpoint(connectedPhoneUrl, '/stream')}
-                alt="Live Android Phone App Stream"
-                className="max-h-[540px] rounded-2xl border border-white/15 object-contain shadow-2xl"
-              />
-            ) : (
-              <div className="py-6 text-center text-xs text-slate-300">
-                <p>
-                  Your browser blocks direct HTTP video inside an HTTPS tab. Click{' '}
-                  <strong>Open Direct Live Viewer</strong> above to watch immediately, or open{' '}
-                  <strong>Quantum Connect Desktop App</strong> to watch inline right here.
-                </p>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* Category Filter Pills */}
-      <div className="flex flex-wrap items-center gap-2">
-        {livePhoneApps.length > 0 ? (
-          <div className="inline-flex items-center gap-2 rounded-full border border-emerald-400/50 bg-emerald-500/15 px-3.5 py-1.5 text-xs font-semibold text-emerald-300">
-            <RefreshCw className="h-3.5 w-3.5" />
-            Showing {livePhoneApps.length} real apps installed on {connectedPhoneModel || 'your phone'}
-          </div>
-        ) : (
-          (['All', 'Social', 'Productivity', 'Media', 'System'] as const).map((cat) => (
-            <button
-              key={cat}
-              type="button"
-              onClick={() => setCategory(cat)}
-              className={`rounded-full px-4 py-1.5 text-xs font-semibold transition ${
-                category === cat
-                  ? 'qc-gradient text-white shadow'
-                  : 'border border-[var(--qc-border)] bg-[var(--qc-surface-2)] text-[var(--qc-text-muted)] hover:text-[var(--qc-text)]'
-              }`}
-            >
-              {cat}
-            </button>
-          ))
-        )}
-
-        <div className="ml-auto flex items-center gap-2 rounded-full border border-[var(--qc-border)] bg-[var(--qc-surface-2)] px-3 py-1.5 text-xs text-[var(--qc-text-muted)]">
-          <Smartphone className="h-3.5 w-3.5 text-indigo-400" />
-          {bridgeStatus.connected && bridgeStatus.adbDevices.length > 0
-            ? `Native ADB App Stream Ready (${bridgeStatus.adbDevices[0].model})`
-            : bridgeStatus.connected
-              ? 'Desktop Bridge Active (Wi-Fi Stream Proxy Ready)'
-              : 'Connect Phone Stream above or open Desktop App'}
-        </div>
-      </div>
-
-      {/* Active Streamed App Windows */}
-      {openWindows.length > 0 && (
-        <div className="space-y-3">
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-indigo-400">
-            <AppWindow className="h-4 w-4" />
-            Active Streamed Windows ({openWindows.length})
-          </div>
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-            {openWindows.map((win) => (
-              <div
-                key={win.app.id}
-                className={`qc-card flex flex-col overflow-hidden shadow-2xl ${
-                  win.expanded ? 'md:col-span-2' : ''
-                }`}
-              >
-                <div className="flex items-center justify-between border-b border-[var(--qc-border)] bg-[var(--qc-surface-2)] px-4 py-2.5">
-                  <div className="flex items-center gap-2.5">
-                    <span className="text-lg">{win.app.icon}</span>
-                    <div>
-                      <div className="text-sm font-semibold">{win.app.name}</div>
-                      <div className="font-mono text-[10px] text-[var(--qc-text-dim)]">
-                        {win.app.packageName}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => toggleExpand(win.app.id)}
-                      className="rounded-lg p-1.5 text-[var(--qc-text-muted)] hover:bg-[var(--qc-surface-2)] hover:text-[var(--qc-text)]"
-                      title="Toggle window size"
-                    >
-                      {win.expanded ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => closeWindow(win.app.id)}
-                      className="rounded-lg p-1.5 text-[var(--qc-text-muted)] hover:bg-rose-500/20 hover:text-rose-400"
-                      title="Close streamed app"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
-                  </div>
+      {roleTab === 'receive' ? (
+        <>
+          {/* Direction Banner + Auto-Discovered Remote Devices */}
+          <div className="qc-card qc-hero-aurora p-5">
+            <div className="relative z-10 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-xs font-semibold">
+                  <span className="rounded-full bg-[var(--qc-accent-soft)] px-3 py-1 text-indigo-300">
+                    Source: {remoteSourceName || 'Pick Another Device'}
+                  </span>
+                  <ArrowRight className="h-4 w-4 text-indigo-400" />
+                  <span className="rounded-full bg-emerald-500/15 px-3 py-1 text-emerald-300">
+                    Viewing On: {thisDeviceName}
+                  </span>
                 </div>
 
-                <div className="flex min-h-[260px] flex-1 flex-col justify-between p-4">
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between rounded-xl bg-[var(--qc-surface-2)] px-3 py-2 text-xs">
-                      <span className="text-[var(--qc-text-muted)]">
-                        {connectedPhoneUrl ? 'Live Wi-Fi App Stream' : 'Virtual App Session'}
-                      </span>
-                      <span className="font-semibold text-emerald-400">Active</span>
-                    </div>
-                    <textarea
-                      value={win.notesText}
-                      onChange={(e) =>
-                        setOpenWindows((prev) =>
-                          prev.map((w) =>
-                            w.app.id === win.app.id ? { ...w, notesText: e.target.value } : w,
-                          ),
-                        )
-                      }
-                      placeholder={`Draft text or paste directly into ${win.app.name}...`}
-                      className="h-32 w-full resize-none rounded-xl border border-[var(--qc-border)] bg-[var(--qc-bg)] p-3 text-sm outline-none focus:border-indigo-400"
-                    />
-                  </div>
-                  <div className="mt-3 flex items-center justify-between border-t border-[var(--qc-border)] pt-2.5 text-xs text-[var(--qc-text-muted)]">
-                    <button
-                      type="button"
-                      onClick={() => onNotify(`Sent Back gesture to ${win.app.name}`)}
-                      className="inline-flex items-center gap-1 rounded-lg px-2 py-1 hover:bg-[var(--qc-surface-2)]"
+                {remoteSourceUrl && (
+                  <div className="flex items-center gap-2">
+                    <a
+                      href={remoteSourceUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/50 bg-emerald-500/15 px-3.5 py-1.5 text-xs font-semibold text-emerald-300"
                     >
-                      <ArrowLeft className="h-3.5 w-3.5" /> Back
-                    </button>
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      Open Full Viewer
+                    </a>
                     <button
                       type="button"
                       onClick={() => {
-                        if (bridgeStatus.connected) {
-                          bridgeClient.launchScrcpyApp(win.app.packageName);
-                          onNotify(`Popped out ${win.app.name} via PC Bridge`);
-                        } else if (connectedPhoneUrl) {
-                          window.open(connectedPhoneUrl, '_blank', 'noopener,noreferrer');
-                        } else {
-                          onNotify('Connect Phone Stream above or start Desktop App for native pop-out');
-                        }
+                        setRemoteSourceUrl('');
+                        setRemoteSourceName('');
+                        setRemoteApps([]);
+                        setActiveAppName('');
                       }}
-                      className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-indigo-400 hover:bg-[var(--qc-accent-soft)]"
+                      className="inline-flex items-center gap-1.5 rounded-full bg-rose-500/20 px-3.5 py-1.5 text-xs font-semibold text-rose-300"
                     >
-                      <ExternalLink className="h-3.5 w-3.5" /> Pop-out Stream
+                      <StopCircle className="h-3.5 w-3.5" />
+                      Disconnect
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Auto-Discovered Other Devices Hosting Right Now */}
+              {otherHostingSessions.length > 0 && (
+                <div className="rounded-2xl border border-emerald-400/30 bg-emerald-500/10 p-3.5">
+                  <div className="mb-2 text-xs font-semibold text-emerald-300">
+                    Other Devices Ready to Stream Their Apps to {thisDeviceName}:
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {otherHostingSessions.map((session) => {
+                      const lanUrl = parseLanStreamOffer(session.offerSdp);
+                      return (
+                        <button
+                          key={session.id}
+                          type="button"
+                          onClick={() => {
+                            if (lanUrl) {
+                              setRemoteInput(lanUrl);
+                              connectToRemoteLanDevice(lanUrl, session.hostDeviceName);
+                            } else {
+                              rtc.joinSession(session, instanceIdRef.current);
+                              setRemoteSourceName(session.hostDeviceName);
+                              onNotify(`Connected to live WebRTC stream from ${session.hostDeviceName}`);
+                            }
+                          }}
+                          className="qc-gradient inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold text-white shadow-lg"
+                        >
+                          <Radio className="h-3.5 w-3.5" />
+                          Stream Apps From {session.hostDeviceName}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Direct LAN Connect Input */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  connectToRemoteLanDevice(remoteInput);
+                }}
+                className="flex flex-col gap-2.5 sm:flex-row sm:items-center"
+              >
+                <div className="flex-1 text-xs text-[var(--qc-text-muted)]">
+                  On your <strong>other device</strong> (the one with the apps), tap <strong>Host My Apps</strong>, then enter its address here:
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={remoteInput}
+                    onChange={(e) => setRemoteInput(e.target.value)}
+                    placeholder="e.g. 192.168.1.42:8765"
+                    className="w-52 rounded-full border border-[var(--qc-border)] bg-[var(--qc-surface-2)] px-4 py-2 font-mono text-xs outline-none focus:border-indigo-400"
+                  />
+                  <button
+                    type="submit"
+                    disabled={connecting}
+                    className="qc-gradient inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold text-white shadow-lg disabled:opacity-60"
+                  >
+                    <Wifi className="h-3.5 w-3.5" />
+                    {connecting ? 'Connecting...' : 'Connect Source Device'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+
+          {/* Live WebRTC Stream Receiver (e.g. PC -> Tablet/Phone) */}
+          {liveRtcStream && rtc.role === 'viewer' && (
+            <div className="qc-card overflow-hidden p-4">
+              <div className="mb-3 flex items-center justify-between text-xs">
+                <span className="font-semibold text-emerald-400">
+                  LIVE WebRTC Stream from {remoteSourceName}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => rtc.stopStream()}
+                  className="rounded-full bg-rose-500/20 px-3 py-1 font-semibold text-rose-300"
+                >
+                  Stop
+                </button>
+              </div>
+              <video
+                ref={rtcVideoRef}
+                autoPlay
+                playsInline
+                className="max-h-[600px] w-full rounded-2xl bg-black object-contain"
+              />
+            </div>
+          )}
+
+          {/* Side-by-Side Live Remote Stream + REAL Remote Device Apps */}
+          {remoteSourceUrl ? (
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+              {/* Live Stream Viewport */}
+              <div className="qc-card flex flex-col items-center justify-between bg-black/80 p-4 lg:col-span-5">
+                <div className="mb-3 flex w-full items-center justify-between text-xs text-slate-300">
+                  <span className="inline-flex items-center gap-2 font-semibold text-emerald-400">
+                    <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                    {activeAppName ? `${activeAppName} (${remoteSourceName})` : `Live from ${remoteSourceName}`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleRemoteHome}
+                    className="inline-flex items-center gap-1 rounded-full bg-white/10 px-3 py-1 text-[11px] font-semibold text-white hover:bg-white/20"
+                  >
+                    <Home className="h-3.5 w-3.5" /> Home
+                  </button>
+                </div>
+
+                {canRenderInlineLan ? (
+                  <img
+                    src={buildRemoteEndpoint(remoteSourceUrl, '/stream')}
+                    alt={`Live App Stream from ${remoteSourceName}`}
+                    className="max-h-[580px] w-auto rounded-2xl border border-white/15 object-contain shadow-2xl"
+                  />
+                ) : (
+                  <div className="py-12 text-center text-xs text-slate-300">
+                    <p className="mb-3">
+                      This web browser blocks direct HTTP video inside HTTPS tabs. Use the{' '}
+                      <strong>Quantum Connect Android APK</strong> or <strong>Desktop App</strong> for inline streaming, or open the viewer directly:
+                    </p>
+                    <a
+                      href={remoteSourceUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="qc-gradient inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold text-white"
+                    >
+                      <ExternalLink className="h-4 w-4" />
+                      Open Live Stream from {remoteSourceName}
+                    </a>
+                  </div>
+                )}
+              </div>
+
+              {/* Real Installed Apps on the Remote Source Device */}
+              <div className="qc-card flex flex-col p-5 lg:col-span-7">
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="font-display text-base font-bold">
+                      Apps on {remoteSourceName} ({remoteApps.length})
+                    </h2>
+                    <p className="text-xs text-[var(--qc-text-muted)]">
+                      Tap any app below to launch it on {remoteSourceName} and stream it live on {thisDeviceName}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="relative">
+                      <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-[var(--qc-text-dim)]" />
+                      <input
+                        type="text"
+                        value={search}
+                        onChange={(e) => setSearch(e.target.value)}
+                        placeholder="Search remote apps..."
+                        className="w-44 rounded-full border border-[var(--qc-border)] bg-[var(--qc-surface-2)] py-1.5 pl-8 pr-3 text-xs outline-none focus:border-indigo-400"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => connectToRemoteLanDevice(remoteSourceUrl, remoteSourceName)}
+                      className="rounded-full border border-[var(--qc-border)] bg-[var(--qc-surface-2)] p-2 text-[var(--qc-text-muted)] hover:text-[var(--qc-text)]"
+                      title="Refresh remote apps"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 </div>
+
+                <div className="grid max-h-[520px] grid-cols-3 gap-3 overflow-y-auto pr-1 sm:grid-cols-4 md:grid-cols-5">
+                  {filteredApps.map((app) => (
+                    <button
+                      key={app.packageName}
+                      type="button"
+                      onClick={() => handleLaunchRemoteApp(app)}
+                      className={`flex flex-col items-center rounded-2xl border p-3 text-center transition ${
+                        activeAppName === app.name
+                          ? 'border-indigo-400 bg-[var(--qc-accent-soft)]'
+                          : 'border-[var(--qc-border)] bg-[var(--qc-surface-2)] hover:border-indigo-400/50'
+                      }`}
+                    >
+                      {canRenderInlineLan ? (
+                        <img
+                          src={buildRemoteEndpoint(
+                            remoteSourceUrl,
+                            `/icon?pkg=${encodeURIComponent(app.packageName)}`,
+                          )}
+                          alt={app.name}
+                          className="h-11 w-11 rounded-2xl object-cover shadow"
+                          loading="lazy"
+                        />
+                      ) : (
+                        <div className="qc-gradient flex h-11 w-11 items-center justify-center rounded-2xl text-base font-bold text-white">
+                          {app.name.slice(0, 1).toUpperCase()}
+                        </div>
+                      )}
+                      <span className="mt-2 w-full truncate text-xs font-semibold">{app.name}</span>
+                    </button>
+                  ))}
+                  {filteredApps.length === 0 && (
+                    <div className="col-span-full py-10 text-center text-xs text-[var(--qc-text-muted)]">
+                      No matching apps found on {remoteSourceName}.
+                    </div>
+                  )}
+                </div>
               </div>
-            ))}
+            </div>
+          ) : (
+            <div className="qc-card flex flex-col items-center justify-center px-6 py-14 text-center">
+              <div className="qc-gradient mb-4 flex h-14 w-14 items-center justify-center rounded-3xl text-white shadow-xl">
+                <Smartphone className="h-7 w-7" />
+              </div>
+              <h2 className="font-display text-lg font-bold">
+                Ready to Stream Apps From Another Device
+              </h2>
+              <p className="mt-1.5 max-w-lg text-xs leading-relaxed text-[var(--qc-text-muted)]">
+                To stream apps from your <strong>Phone ➔ Tablet or PC</strong> (or from <strong>PC ➔ Tablet</strong>), open Quantum Connect on the <strong>device that has the apps</strong>, tap <strong>Host My Apps</strong>, and select it above. This screen never streams {thisDeviceName}&apos;s own apps back to itself.
+              </p>
+            </div>
+          )}
+        </>
+      ) : (
+        /* HOST TAB: Share THIS device's apps so your OTHER devices can stream from here */
+        <div className="qc-card qc-hero-aurora p-6">
+          <div className="relative z-10 flex flex-col items-start justify-between gap-6 lg:flex-row lg:items-center">
+            <div className="max-w-xl space-y-2">
+              <div className="inline-flex items-center gap-2 rounded-full bg-indigo-500/20 px-3 py-1 text-xs font-semibold text-indigo-300">
+                {isAndroidApk ? <Smartphone className="h-3.5 w-3.5" /> : <Laptop className="h-3.5 w-3.5" />}
+                Source Device Mode · {thisDeviceName}
+              </div>
+              <h2 className="font-display text-xl font-bold">
+                Host {thisDeviceName}&apos;s Apps for Your Other Devices
+              </h2>
+              <p className="text-xs leading-relaxed text-[var(--qc-text-muted)]">
+                Use this tab on the device that <strong>has the apps you want to stream</strong>. Once active, open <strong>App Streaming ➔ Stream From Another Device</strong> on your main screen (Tablet or PC) to launch and view {thisDeviceName}&apos;s apps remotely.
+              </p>
+
+              {thisHostUrl && (
+                <div className="mt-3 rounded-2xl border border-emerald-400/40 bg-emerald-500/10 p-3.5">
+                  <div className="text-[11px] font-semibold text-emerald-300">
+                    Hosting LIVE — connect from your OTHER device:
+                  </div>
+                  <div className="mt-1 font-mono text-sm font-bold text-white">{thisHostUrl}</div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {!thisHostUrl && !liveRtcStream ? (
+                <button
+                  type="button"
+                  onClick={handleStartHostThisDevice}
+                  className="qc-gradient inline-flex items-center gap-2 rounded-full px-5 py-3 text-sm font-semibold text-white shadow-xl"
+                >
+                  <MonitorUp className="h-4 w-4" />
+                  {isAndroidApk ? 'Start Hosting This Device\'s Apps' : 'Host PC Window / Screen'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleStopHostThisDevice}
+                  className="inline-flex items-center gap-2 rounded-full bg-rose-500/20 px-5 py-3 text-sm font-semibold text-rose-300 ring-1 ring-rose-500/40"
+                >
+                  <StopCircle className="h-4 w-4" />
+                  Stop Hosting
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}
-
-      {/* App Drawer Grid */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">
-        {filtered.map((app) => (
-          <button
-            key={app.id}
-            type="button"
-            onClick={() => launchApp(app)}
-            className="qc-card qc-card-interactive relative flex flex-col items-center p-4 text-center"
-          >
-            {app.badgeCount ? (
-              <span className="absolute right-3 top-3 flex h-5 min-w-[20px] items-center justify-center rounded-full bg-rose-500 px-1.5 text-[10px] font-bold text-white">
-                {app.badgeCount}
-              </span>
-            ) : null}
-            <div
-              className="flex h-14 w-14 items-center justify-center rounded-2xl text-2xl font-bold shadow-lg"
-              style={{ backgroundColor: `${app.color}26`, border: `1px solid ${app.color}55` }}
-            >
-              {app.icon}
-            </div>
-            <div className="mt-3 max-w-full truncate text-sm font-semibold">{app.name}</div>
-            <div className="mt-0.5 max-w-full truncate text-[11px] text-[var(--qc-text-muted)]">
-              {livePhoneApps.length > 0 ? app.packageName.split('.').pop() : app.category}
-            </div>
-          </button>
-        ))}
-      </div>
     </div>
   );
 };

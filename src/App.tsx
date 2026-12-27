@@ -402,8 +402,12 @@ export default function App() {
 
           {section === 'app-streaming' && (
             <AppStreamingView
-              deviceName={store.selectedDevice?.name ?? 'My Phone'}
+              deviceName={store.selectedDevice?.name ?? 'My Device'}
+              rtcSessions={store.rtcSessions}
               bridgeStatus={bridgeStatus}
+              onEnsureAuth={store.ensureAuthenticated}
+              onPublishLanHost={store.publishLanAppStreamHost}
+              onEndRtcSession={store.endRtcSession}
               onNotify={store.showToast}
             />
           )}
