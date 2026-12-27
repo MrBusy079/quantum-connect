@@ -1,7 +1,7 @@
 {
   "name": "quantum-connect-desktop",
   "productName": "Quantum Connect",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Quantum Connect — Personal multi-device desktop app with embedded OS clipboard sync, ADB/scrcpy phone mirroring & app streaming, Cross Control, and Share Hub.",
   "homepage": "https://github.com/MrBusy079/quantum-connect",
   "author": "MrBusy079 <chicago0791152@gmail.com>",

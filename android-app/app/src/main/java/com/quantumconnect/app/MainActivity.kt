@@ -2,13 +2,21 @@ package com.quantumconnect.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -20,6 +28,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -31,21 +40,72 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestMultiplePermissions()
     ) { _ -> }
 
+    private val screenCaptureLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            val serviceIntent = Intent(this, QuantumStreamService::class.java).apply {
+                action = QuantumStreamService.ACTION_START
+                putExtra(QuantumStreamService.EXTRA_RESULT_CODE, result.resultCode)
+                putExtra(QuantumStreamService.EXTRA_RESULT_DATA, result.data)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(serviceIntent)
+            } else {
+                startService(serviceIntent)
+            }
+            Toast.makeText(
+                this,
+                "Live App Stream started on port ${QuantumStreamService.STREAM_PORT}",
+                Toast.LENGTH_SHORT
+            ).show()
+        } else {
+            Toast.makeText(this, "Screen capture permission canceled", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun requestStartLiveStream() {
+        val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        screenCaptureLauncher.launch(mgr.createScreenCaptureIntent())
+    }
+
+    private fun stopLiveStream() {
+        val stopIntent = Intent(this, QuantumStreamService::class.java).apply {
+            action = QuantumStreamService.ACTION_STOP
+        }
+        startService(stopIntent)
+        Toast.makeText(this, "Live App Stream stopped", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun copyText(label: String, text: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText(label, text))
+        Toast.makeText(this, "Copied: $text", Toast.LENGTH_SHORT).show()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        permissionLauncher.launch(
-            arrayOf(
-                Manifest.permission.CAMERA,
-                Manifest.permission.RECORD_AUDIO
-            )
+        val perms = mutableListOf(
+            Manifest.permission.CAMERA,
+            Manifest.permission.RECORD_AUDIO
         )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            perms.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        permissionLauncher.launch(perms.toTypedArray())
 
         val initialUrl = intent?.getStringExtra("hub_url") ?: BuildConfig.QUANTUM_HUB_URL
 
         setContent {
             QuantumConnectAndroidApp(
                 initialUrl = initialUrl,
+                onStartStream = { requestStartLiveStream() },
+                onStopStream = { stopLiveStream() },
+                onCopyStreamUrl = { url -> copyText("Quantum Stream URL", url) },
+                onOpenInBrowser = { url ->
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                },
                 onOpenNotificationAccess = {
                     startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                 }
@@ -58,16 +118,24 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun QuantumConnectAndroidApp(
     initialUrl: String,
+    onStartStream: () -> Unit,
+    onStopStream: () -> Unit,
+    onCopyStreamUrl: (String) -> Unit,
+    onOpenInBrowser: (String) -> Unit,
     onOpenNotificationAccess: () -> Unit
 ) {
     var hubUrl by remember { mutableStateOf(initialUrl) }
     var editingUrl by remember { mutableStateOf(false) }
     var draftUrl by remember { mutableStateOf(initialUrl) }
     val recentCount by QuantumNotificationListener.recentNotificationCount.collectAsState()
+    val isStreaming by QuantumStreamService.isStreaming.collectAsState()
+    val streamUrl by QuantumStreamService.streamUrl.collectAsState()
 
     val obsidian = Color(0xFF0B0D14)
     val surface = Color(0xFF171B2A)
     val indigo = Color(0xFF6366F1)
+    val emerald = Color(0xFF10B981)
+    val rose = Color(0xFFE11D48)
 
     MaterialTheme(
         colorScheme = darkColorScheme(
@@ -87,70 +155,130 @@ fun QuantumConnectAndroidApp(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(surface)
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Quantum Connect",
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp
+                        fontSize = 15.sp
                     )
                     Text(
-                        text = "Android Companion · $recentCount alerts captured",
-                        color = Color(0xFF98A2BD),
+                        text = if (isStreaming) "App Stream LIVE" else "$recentCount alerts captured",
+                        color = if (isStreaming) emerald else Color(0xFF98A2BD),
                         fontSize = 11.sp
                     )
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Button(
+                        onClick = { if (isStreaming) onStopStream() else onStartStream() },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isStreaming) rose else indigo
+                        ),
+                        shape = RoundedCornerShape(999.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = if (isStreaming) "Stop Stream" else "Live Stream",
+                            fontSize = 11.sp,
+                            color = Color.White
+                        )
+                    }
                     OutlinedButton(
                         onClick = onOpenNotificationAccess,
                         shape = RoundedCornerShape(999.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                     ) {
-                        Text("Notif Sync", fontSize = 11.sp)
+                        Text("Notifs", fontSize = 11.sp)
+                    }
+                    OutlinedButton(
+                        onClick = { editingUrl = !editingUrl },
+                        shape = RoundedCornerShape(999.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text("Menu", fontSize = 11.sp)
+                    }
+                }
+            }
+
+            // Live Stream URL Banner (shown whenever streaming is active)
+            if (isStreaming && streamUrl.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF0E2A22))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Open on your PC or paste into App Streaming:",
+                            color = Color(0xFFA7F3D0),
+                            fontSize = 10.sp
+                        )
+                        Text(
+                            text = streamUrl,
+                            color = Color.White,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
                     }
                     Button(
-                        onClick = { editingUrl = !editingUrl },
+                        onClick = { onCopyStreamUrl(streamUrl) },
+                        colors = ButtonDefaults.buttonColors(containerColor = emerald),
                         shape = RoundedCornerShape(999.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                     ) {
-                        Text("Hub URL", fontSize = 11.sp)
+                        Text("Copy URL", fontSize = 11.sp, color = Color(0xFF052E16))
                     }
                 }
             }
 
             if (editingUrl) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(Color(0xFF121623))
                         .padding(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    OutlinedTextField(
-                        value = draftUrl,
-                        onValueChange = { draftUrl = it },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                        label = { Text("Quantum Connect URL") }
-                    )
-                    Button(onClick = {
-                        if (draftUrl.startsWith("https://") || draftUrl.startsWith("http://")) {
-                            hubUrl = draftUrl
-                            editingUrl = false
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = draftUrl,
+                            onValueChange = { draftUrl = it },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                            label = { Text("Quantum Connect URL") }
+                        )
+                        Button(onClick = {
+                            if (draftUrl.startsWith("https://") || draftUrl.startsWith("http://")) {
+                                hubUrl = draftUrl
+                                editingUrl = false
+                            }
+                        }) {
+                            Text("Go")
                         }
-                    }) {
-                        Text("Go")
+                    }
+                    OutlinedButton(
+                        onClick = { onOpenInBrowser(hubUrl) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Text("Open in Chrome (Recommended for Google Sign-In)", fontSize = 11.sp)
                     }
                 }
             }
 
-            // Full Quantum Connect WebRTC + Sync Hub WebView
+            // Full Quantum Connect Hub WebView
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->

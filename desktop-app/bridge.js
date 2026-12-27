@@ -1,5 +1,6 @@
 const { execFile, spawn } = require('node:child_process');
 const fs = require('node:fs/promises');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { promisify } = require('node:util');
@@ -8,10 +9,75 @@ const { WebSocketServer } = require('ws');
 const execFileAsync = promisify(execFile);
 
 const PORT = Number(process.env.QC_BRIDGE_PORT || 52021);
+const PROXY_PORT = Number(process.env.QC_PROXY_PORT || 52022);
 const HOST = '127.0.0.1';
 const SHARED_DIR = path.resolve(process.env.QC_SHARED_DIR || os.homedir());
 const PACKAGE_REGEX = /^[a-zA-Z0-9._]+$/;
 const SERIAL_REGEX = /^[a-zA-Z0-9._:-]+$/;
+
+function isPrivateLanHost(hostname) {
+  return (
+    hostname === 'localhost' ||
+    hostname === '127.0.0.1' ||
+    /^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname) ||
+    /^192\.168\.\d{1,3}\.\d{1,3}$/.test(hostname) ||
+    /^172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}$/.test(hostname)
+  );
+}
+
+function startPhoneProxyServer() {
+  const server = http.createServer((req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    try {
+      const reqUrl = new URL(req.url, `http://${HOST}:${PROXY_PORT}`);
+      if (reqUrl.pathname !== '/phone-proxy') {
+        res.writeHead(404);
+        res.end('Not found');
+        return;
+      }
+      const targetStr = reqUrl.searchParams.get('target') || '';
+      const targetUrl = new URL(targetStr);
+      if (targetUrl.protocol !== 'http:' || !isPrivateLanHost(targetUrl.hostname)) {
+        res.writeHead(403);
+        res.end('Only local LAN http phone streams are allowed');
+        return;
+      }
+
+      const upstream = http.request(
+        targetUrl,
+        { method: req.method === 'POST' ? 'POST' : 'GET' },
+        (upRes) => {
+          res.writeHead(upRes.statusCode || 200, {
+            'Access-Control-Allow-Origin': '*',
+            'Content-Type': upRes.headers['content-type'] || 'application/octet-stream',
+            'Cache-Control': 'no-cache',
+          });
+          upRes.pipe(res);
+        },
+      );
+      upstream.on('error', () => {
+        if (!res.headersSent) res.writeHead(502);
+        res.end('Unable to reach phone stream');
+      });
+      req.on('close', () => upstream.destroy());
+      upstream.end();
+    } catch {
+      res.writeHead(400);
+      res.end('Invalid target URL');
+    }
+  });
+  server.on('error', () => {});
+  server.listen(PROXY_PORT, HOST);
+  return server;
+}
 
 async function commandExists(cmd) {
   const finder = process.platform === 'win32' ? 'where' : 'which';
@@ -94,12 +160,19 @@ async function startEmbeddedBridge({ electronClipboard }) {
     commandExists('scrcpy'),
   ]);
 
+  const proxyServer = startPhoneProxyServer();
+
   let wss;
   try {
     wss = new WebSocketServer({ host: HOST, port: PORT });
   } catch (err) {
     console.warn('Quantum Connect embedded bridge port busy, skipping duplicate bind:', err.message);
-    return { stop: () => {}, lockWorkstation };
+    return {
+      stop: () => {
+        proxyServer.close();
+      },
+      lockWorkstation,
+    };
   }
 
   let lastClipboard = electronClipboard ? electronClipboard.readText() : '';
@@ -209,6 +282,7 @@ async function startEmbeddedBridge({ electronClipboard }) {
   return {
     stop: () => {
       clearInterval(clipInterval);
+      proxyServer.close();
       wss.close();
     },
     lockWorkstation,
