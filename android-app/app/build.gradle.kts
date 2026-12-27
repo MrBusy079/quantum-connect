@@ -12,8 +12,8 @@ android {
         applicationId = "com.quantumconnect.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2.0"
+        versionCode = 4
+        versionName = "1.2.1"
 
         // Update this URL to your live Quantum Connect Cloud Run URL if you redeploy under a custom domain
         buildConfigField("String", "QUANTUM_HUB_URL", "\"https://quantum-connect-744513474436.us-east1.run.app\"")
